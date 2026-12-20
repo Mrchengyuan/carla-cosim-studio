@@ -54,35 +54,116 @@ def _wrap(deg):
 
 def _corners(cx, cy, yaw, hl, hw):
     c, s = math.cos(yaw), math.sin(yaw)
-    return [(cx + c * a - s * b, cy + s * a + c * b) for a, b in ((hl, hw), (hl, -hw), (-hl, -hw), (-hl, hw))]
+    ch, sh = c * hl, s * hl
+    cw, sw = c * hw, s * hw
+    return ((cx + ch - sw, cy + sh + cw),
+            (cx + ch + sw, cy + sh - cw),
+            (cx - ch + sw, cy - sh - cw),
+            (cx - ch - sw, cy - sh + cw))
 
 
 def _overlap(pa, pb):
     """Convex polygons intersect (separating axis test)."""
-    for poly in (pa, pb):
-        for i in range(len(poly)):
-            (x1, y1), (x2, y2) = poly[i], poly[(i + 1) % len(poly)]
-            nx, ny = y1 - y2, x2 - x1
-            a = [nx * x + ny * y for x, y in pa]
-            b = [nx * x + ny * y for x, y in pb]
-            if max(a) < min(b) or max(b) < min(a):
-                return False
+    a0, a1, a2, a3 = pa
+    b0, b1, b2, b3 = pb
+    a0x, a0y = a0
+    a1x, a1y = a1
+    a2x, a2y = a2
+    a3x, a3y = a3
+    b0x, b0y = b0
+    b1x, b1y = b1
+    b2x, b2y = b2
+    b3x, b3y = b3
+    # Rectangles only have 2 unique edge normals each (opposite edges are parallel).
+    for nx, ny in ((a0y - a1y, a1x - a0x), (a1y - a2y, a2x - a1x),
+                   (b0y - b1y, b1x - b0x), (b1y - b2y, b2x - b1x)):
+        p0 = nx * a0x + ny * a0y
+        p1 = nx * a1x + ny * a1y
+        p2 = nx * a2x + ny * a2y
+        p3 = nx * a3x + ny * a3y
+        amin = p0 if p0 < p1 else p1
+        if p2 < amin:
+            amin = p2
+        if p3 < amin:
+            amin = p3
+        amax = p0 if p0 > p1 else p1
+        if p2 > amax:
+            amax = p2
+        if p3 > amax:
+            amax = p3
+        q0 = nx * b0x + ny * b0y
+        q1 = nx * b1x + ny * b1y
+        q2 = nx * b2x + ny * b2y
+        q3 = nx * b3x + ny * b3y
+        bmin = q0 if q0 < q1 else q1
+        if q2 < bmin:
+            bmin = q2
+        if q3 < bmin:
+            bmin = q3
+        bmax = q0 if q0 > q1 else q1
+        if q2 > bmax:
+            bmax = q2
+        if q3 > bmax:
+            bmax = q3
+        if amax < bmin or bmax < amin:
+            return False
     return True
 
 
+def _seg_dist_sq(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    denom = dx * dx + dy * dy
+    if denom <= 1e-12:
+        ex, ey = px - ax, py - ay
+        return ex * ex + ey * ey
+    t = ((px - ax) * dx + (py - ay) * dy) / denom
+    if t < 0.0:
+        t = 0.0
+    elif t > 1.0:
+        t = 1.0
+    ex = px - ax - t * dx
+    ey = py - ay - t * dy
+    return ex * ex + ey * ey
+
+
 def _seg_dist(p, a, b):
-    ax, ay = a
-    dx, dy = b[0] - ax, b[1] - ay
-    t = max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / max(1e-12, dx * dx + dy * dy)))
-    return math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy)
+    return math.sqrt(_seg_dist_sq(p[0], p[1], a[0], a[1], b[0], b[1]))
 
 
 def box_gap(pa, pb):
     """Shortest distance between two rectangles in the plane; 0 when they touch."""
     if _overlap(pa, pb):
         return 0.0
-    d = min(_seg_dist(p, q[i], q[(i + 1) % 4]) for p, q in ((p, pb) for p in pa) for i in range(4))
-    return min(d, min(_seg_dist(p, pa[i], pa[(i + 1) % 4]) for p in pb for i in range(4)))
+    best = 1e30
+    b0, b1, b2, b3 = pb
+    for px, py in pa:
+        d = _seg_dist_sq(px, py, b0[0], b0[1], b1[0], b1[1])
+        if d < best:
+            best = d
+        d = _seg_dist_sq(px, py, b1[0], b1[1], b2[0], b2[1])
+        if d < best:
+            best = d
+        d = _seg_dist_sq(px, py, b2[0], b2[1], b3[0], b3[1])
+        if d < best:
+            best = d
+        d = _seg_dist_sq(px, py, b3[0], b3[1], b0[0], b0[1])
+        if d < best:
+            best = d
+    a0, a1, a2, a3 = pa
+    for px, py in pb:
+        d = _seg_dist_sq(px, py, a0[0], a0[1], a1[0], a1[1])
+        if d < best:
+            best = d
+        d = _seg_dist_sq(px, py, a1[0], a1[1], a2[0], a2[1])
+        if d < best:
+            best = d
+        d = _seg_dist_sq(px, py, a2[0], a2[1], a3[0], a3[1])
+        if d < best:
+            best = d
+        d = _seg_dist_sq(px, py, a3[0], a3[1], a0[0], a0[1])
+        if d < best:
+            best = d
+    return math.sqrt(best)
 
 
 def map_vehicles(world):
@@ -152,6 +233,7 @@ class SceneProvider:
         R = self.anchor.R
         self._anchor_yaw = math.degrees(math.atan2(R[1, 0], R[0, 0]))
         self._to_local = R.T
+        self._g_cache = None  # lazily populated (ox, oy, oz, r00..r22)
         if self.ref_local is None:
             self.ref_local = front_axle_local(self.ego)
         eb = self.ego.bounding_box
@@ -185,14 +267,30 @@ class SceneProvider:
         self.actors, self.queues = [], []
 
     # --------------------------------------------------------------- frames
+    def _ensure_g_cache(self):
+        gc = getattr(self, "_g_cache", None)
+        if gc is None:
+            tl = self._to_local
+            o = self.anchor.origin
+            gc = (float(o[0]), float(o[1]), float(o[2]),
+                  float(tl[0, 0]), float(tl[0, 1]), float(tl[0, 2]),
+                  float(tl[1, 0]), float(tl[1, 1]), float(tl[1, 2]),
+                  float(tl[2, 0]), float(tl[2, 1]), float(tl[2, 2]))
+            self._g_cache = gc
+        return gc
+
     def _global(self, x, y, z):
         """CARLA world point -> CarSim global frame (m)."""
-        p = self._to_local @ (np.array([x, y, z]) - self.anchor.origin)
-        return float(p[0]), float(-p[1]), float(p[2])
+        ox, oy, oz, r00, r01, r02, r10, r11, r12, r20, r21, r22 = self._ensure_g_cache()
+        dx, dy, dz = x - ox, y - oy, z - oz
+        return (r00 * dx + r01 * dy + r02 * dz,
+                -(r10 * dx + r11 * dy + r12 * dz),
+                r20 * dx + r21 * dy + r22 * dz)
 
     def _global_vec(self, vx, vy, vz):
-        v = self._to_local @ np.array([vx, vy, vz])
-        return float(v[0]), float(-v[1])
+        _, _, _, r00, r01, r02, r10, r11, r12, _, _, _ = self._ensure_g_cache()
+        return (r00 * vx + r01 * vy + r02 * vz,
+                -(r10 * vx + r11 * vy + r12 * vz))
 
     def _global_yaw(self, carla_yaw):
         return _wrap(-(carla_yaw - self._anchor_yaw))
@@ -351,8 +449,13 @@ class SceneProvider:
         if wp is None or wp.transform.location.distance(rw) > wp.lane_width / 2 + 1.5:
             return None  # not on a driving lane (parking lot, off the road)
         au, su = self.units.angle, self.units.speed
+        want = set(self.s.get("lane") or ()) | set((self.s.get("record") or {}).get("lane") or ())
+        if not want:
+            want = set(LANE_KEYS)
+        walk_full = bool(want & {"center_rel", "center_global", "center_curvature", "junction_dist"})
+        walk_cap = RANGE_M if walk_full else (LANE_STEP_M if "curvature" in want else 0.0)
         wps, cur, d = [wp], wp, 0.0
-        while d + LANE_STEP_M <= RANGE_M + 1e-6:
+        while d + LANE_STEP_M <= walk_cap + 1e-6:
             nxt = cur.next(LANE_STEP_M)
             if not nxt:
                 break
@@ -365,7 +468,7 @@ class SceneProvider:
         curv = [math.radians(_wrap(yaws[i + 1] - yaws[i])) / LANE_STEP_M for i in range(len(wps) - 1)]
         curv.append(curv[-1] if curv else 0.0)
         _, ly = rel(glob[0][0] - EX, glob[0][1] - EY)
-        junction = next((i * LANE_STEP_M for i, p in enumerate(wps) if p.is_junction), None)
+        junction = next((i * LANE_STEP_M for i, p in enumerate(wps) if p.is_junction), None) if walk_full else (0.0 if wp.is_junction else None)
 
         def side(n):
             if n is None or n.lane_type != carla.LaneType.Driving:
@@ -377,26 +480,32 @@ class SceneProvider:
             return "None" if name.upper() == "NONE" else name
 
         light, light_dist = None, None
-        try:
-            lms = wp.get_landmarks_of_type(RANGE_M, "1000001", False)
-            for lm in sorted(lms, key=lambda m: m.distance):
-                tl = self.world.get_traffic_light(lm)
-                if tl is not None:
-                    state = str(tl.get_state()).lower()
-                    light, light_dist = (state if state in ("red", "yellow", "green") else None), lm.distance
-                    break
-        except RuntimeError:
-            pass
-        try:
-            limit = float(self.ego.get_speed_limit()) / 3.6 * su
-        except RuntimeError:
-            limit = None
+        if want & {"light_state", "light_dist"}:
+            try:
+                lms = wp.get_landmarks_of_type(RANGE_M, "1000001", False)
+                for lm in sorted(lms, key=lambda m: m.distance):
+                    tl = self.world.get_traffic_light(lm)
+                    if tl is not None:
+                        state = str(tl.get_state()).lower()
+                        light, light_dist = (state if state in ("red", "yellow", "green") else None), lm.distance
+                        break
+            except RuntimeError:
+                pass
+        limit = None
+        if "speed_limit" in want:
+            try:
+                limit = float(self.ego.get_speed_limit()) / 3.6 * su
+            except RuntimeError:
+                limit = None
         return {"width": wp.lane_width, "offset": -ly,
                 "heading_err": _wrap(eyaw - yaws[0]) * au, "curvature": curv[0],
-                "center_rel": [list(rel(X - EX, Y - EY)) for X, Y in glob], "center_global": [list(p) for p in glob],
-                "center_curvature": curv,
-                "left_marking": marking(wp.left_lane_marking), "right_marking": marking(wp.right_lane_marking),
-                "left_lane": side(wp.get_left_lane()), "right_lane": side(wp.get_right_lane()),
+                "center_rel": [list(rel(X - EX, Y - EY)) for X, Y in glob] if walk_full else [],
+                "center_global": [list(p) for p in glob] if "center_global" in want else [],
+                "center_curvature": curv if "center_curvature" in want else [],
+                "left_marking": marking(wp.left_lane_marking) if "left_marking" in want else "None",
+                "right_marking": marking(wp.right_lane_marking) if "right_marking" in want else "None",
+                "left_lane": side(wp.get_left_lane()) if "left_lane" in want else "none",
+                "right_lane": side(wp.get_right_lane()) if "right_lane" in want else "none",
                 "speed_limit": limit, "in_junction": wp.is_junction, "junction_dist": junction,
                 "light_state": light, "light_dist": light_dist}
 

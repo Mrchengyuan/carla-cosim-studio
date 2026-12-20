@@ -119,6 +119,24 @@ def dir_size(path):
 
 
 # --------------------------------------------------------------------------- session
+_BEV_BG_CACHE = {}  # (size, rng) -> uint8 background canvas with range rings
+
+
+def _bev_bg(size, rng):
+    key = (size, rng)
+    bg = _BEV_BG_CACHE.get(key)
+    if bg is None:
+        bg = np.full((size, size, 3), (16, 18, 22), dtype=np.uint8)
+        yy, xx = np.mgrid[0:size, 0:size]
+        r = np.hypot(xx - size / 2, yy - size / 2) / (size / 2) * rng
+        for ring in np.arange(10.0, rng + 0.1, 10.0):
+            bg[np.abs(r - ring) < rng / size * 0.8] = (48, 54, 62)
+        if len(_BEV_BG_CACHE) >= 16:
+            _BEV_BG_CACHE.clear()
+        _BEV_BG_CACHE[key] = bg
+    return bg.copy()
+
+
 class Session:
     """A collector session folder."""
 
@@ -129,16 +147,43 @@ class Session:
         with open(os.path.join(self.root, "meta.json"), encoding="utf-8") as f:
             self.meta = json.load(f)
         self.sensors = self.calib["sensors"]
-        self.frames = sorted(int(os.path.basename(p)[:-5]) for p in glob.glob(os.path.join(glob.escape(self.root), "ego", "*.json")))
+        ego_dir = os.path.join(self.root, "ego")
+        frames = []
+        if os.path.isdir(ego_dir):
+            with os.scandir(ego_dir) as it:
+                for ent in it:
+                    if ent.name.endswith(".json"):
+                        try:
+                            frames.append(int(ent.name[:-5]))
+                        except ValueError:
+                            pass
+        self.frames = sorted(frames)
         self.extrinsic = {n: np.array(s["extrinsic_sensor_to_ego"]) for n, s in self.sensors.items()}
         self.carsim = self.meta.get("conventions") == "carsim"
         u = self.meta.get("units") or {}
         self._speed = 3.6 if u.get("speed", "km/h") == "km/h" else 1.0
         self._angle = math.pi / 180.0 if u.get("angle", "deg") == "deg" else 1.0  # to rad
+        self._file_idx = {}  # sensor -> {frame_int: path}
+
+    def _scan_sensor(self, sensor):
+        idx = {}
+        sdir = os.path.join(self.root, sensor)
+        if os.path.isdir(sdir):
+            with os.scandir(sdir) as it:
+                for ent in it:
+                    stem, dot, _ = ent.name.partition(".")
+                    if dot and stem.isdigit():
+                        fr = int(stem)
+                        if fr not in idx or ent.path < idx[fr]:
+                            idx[fr] = ent.path
+        self._file_idx[sensor] = idx
+        return idx
 
     def file(self, sensor, frame):
-        hits = glob.glob(os.path.join(glob.escape(self.root), glob.escape(sensor), "%06d.*" % frame))
-        return hits[0] if hits else None
+        idx = self._file_idx.get(sensor)
+        if idx is None:
+            idx = self._scan_sensor(sensor)
+        return idx.get(int(frame))
 
     def ego(self, frame):
         with open(os.path.join(self.root, "ego", "%06d.json" % frame), encoding="utf-8") as f:
@@ -172,7 +217,8 @@ class Session:
             dep, az, alt, vel = d[:, 0], -d[:, 1] * self._angle, d[:, 2] * self._angle, d[:, 3] / self._speed
         else:
             vel, az, alt, dep = d[:, 0], d[:, 1], d[:, 2], d[:, 3]
-        return np.stack([dep * np.cos(alt) * np.cos(az), dep * np.cos(alt) * np.sin(az), dep * np.sin(alt), vel], 1)
+        ca = np.cos(alt)
+        return np.stack([dep * ca * np.cos(az), dep * ca * np.sin(az), dep * np.sin(alt), vel], 1)
 
     def to_ego(self, sensor, pts):
         m = self.extrinsic[sensor]
@@ -208,12 +254,13 @@ def list_sessions(out_dir):
 
 
 # --------------------------------------------------------------------------- rendering (browser)
-def _lidar_counts(ses, frame, objs):
-    lid = ses.first_of("lidar")
-    if lid is None:
-        return None
-    pts = ses.to_ego(lid, ses.lidar_points(lid, frame))
-    return [int(points_in_box(pts, o).sum()) for o in objs]
+def _lidar_counts(ses, frame, objs, ego_pts=None):
+    if ego_pts is None:
+        lid = ses.first_of("lidar")
+        if lid is None:
+            return None
+        ego_pts = ses.to_ego(lid, ses.lidar_points(lid, frame))
+    return [int(points_in_box(ego_pts, o).sum()) for o in objs]
 
 
 def render_frame(ses, frame, sensor, max_w=960, boxes=True):
@@ -221,6 +268,7 @@ def render_frame(ses, frame, sensor, max_w=960, boxes=True):
     from PIL import Image, ImageDraw
     kind = ses.sensors[sensor]["type"]
     objs = ses.labels(frame) if boxes else []
+    cached_lidar_ego = None
     if kind in ("rgb", "semantic", "depth", "instance"):
         path = ses.file(sensor, frame)
         if path is None:
@@ -265,11 +313,7 @@ def render_frame(ses, frame, sensor, max_w=960, boxes=True):
         size = int(min(max_w, 720))
         rng = float(ses.sensors[sensor].get("attributes", {}).get("range", 60.0))
         rng = min(rng, 80.0)
-        img = np.full((size, size, 3), (16, 18, 22), dtype=np.uint8)
-        yy, xx = np.mgrid[0:size, 0:size]
-        r = np.hypot(xx - size / 2, yy - size / 2) / (size / 2) * rng
-        for ring in np.arange(10.0, rng + 0.1, 10.0):
-            img[np.abs(r - ring) < rng / size * 0.8] = (48, 54, 62)
+        img = _bev_bg(size, rng)
 
         def uvs(x, y):
             return size / 2 + y / rng * size / 2, size / 2 - x / rng * size / 2
@@ -277,6 +321,8 @@ def render_frame(ses, frame, sensor, max_w=960, boxes=True):
         if kind == "lidar":
             pts = ses.lidar_points(sensor, frame)
             ego_pts = ses.to_ego(sensor, pts)
+            if sensor == ses.first_of("lidar"):
+                cached_lidar_ego = ego_pts
             u, v = uvs(ego_pts[:, 0], ego_pts[:, 1])
             z = ego_pts[:, 2]
             col = np.stack([np.interp(z, [-0.5, 1, 3], [60, 60, 255]), np.interp(z, [-0.5, 1, 3], [120, 230, 90]),
@@ -287,12 +333,12 @@ def render_frame(ses, frame, sensor, max_w=960, boxes=True):
             det = ses.radar_points(sensor, frame)
             ego_pts = ses.to_ego(sensor, det) if len(det) else np.zeros((0, 3))
             u, v = uvs(ego_pts[:, 0], ego_pts[:, 1])
+            vel = det[:, 3] if len(det) else np.zeros(0)
+            cc = np.where(vel[:, None] < -0.5, [255, 70, 60], np.where(vel[:, None] > 0.5, [70, 140, 255], [235, 235, 235]))
             for du in (-1, 0, 1):
                 for dv in (-1, 0, 1):
                     uu, vv = (u + du).astype(int), (v + dv).astype(int)
                     m = (uu >= 0) & (uu < size) & (vv >= 0) & (vv < size)
-                    vel = det[:, 3] if len(det) else np.zeros(0)
-                    cc = np.where(vel[:, None] < -0.5, [255, 70, 60], np.where(vel[:, None] > 0.5, [70, 140, 255], [235, 235, 235]))
                     img[vv[m], uu[m]] = cc[m]
         im = Image.fromarray(img)
         draw = ImageDraw.Draw(im)
@@ -307,7 +353,7 @@ def render_frame(ses, frame, sensor, max_w=960, boxes=True):
             cx, cy = uvs(o["center_ego"][0], o["center_ego"][1])
             draw.line([(cx, cy), (fx, fy)], fill=col)
         out = np.array(im)
-    counts = _lidar_counts(ses, frame, objs) if objs else None
+    counts = _lidar_counts(ses, frame, objs, ego_pts=cached_lidar_ego) if objs else None
     ego = ses.ego(frame)
     v = ego.get("velocity", [0, 0, 0])
     objects = []
@@ -406,6 +452,13 @@ def export_kitti(ses, out, camera=None, lidar=None, min_lidar_pts=1, progress=No
     tilted = abs(float(mount.get("pitch", 0.0))) > 3.0 or abs(float(mount.get("roll", 0.0))) > 3.0
     W = int(ses.sensors[camera]["attributes"]["image_size_x"])
     H = int(ses.sensors[camera]["attributes"]["image_size_y"])
+    calib_txt = (
+        "".join("%s: %s\n" % (k, row(P)) for k in ("P0", "P1", "P2"))
+        + "P3: %s\n" % row(P3)
+        + "R0_rect: %s\n" % row(np.eye(3))
+        + "Tr_velo_to_cam: %s\n" % row(T[:3])
+        + "Tr_imu_to_velo: %s\n" % row(imu[:3])
+    )
     ids, pairs, n_obj, no_right = [], [], 0, 0
     for idx, frame in enumerate(ses.frames):
         name = "%06d" % len(ids)  # contiguous KITTI indices even if a frame is skipped
@@ -423,12 +476,7 @@ def export_kitti(ses, out, camera=None, lidar=None, min_lidar_pts=1, progress=No
         pts[:, 1] *= -1.0
         pts.tofile(os.path.join(tr, "velodyne", name + ".bin"))
         with open(os.path.join(tr, "calib", name + ".txt"), "w", encoding="utf-8") as f:
-            for k in ("P0", "P1", "P2"):
-                f.write("%s: %s\n" % (k, row(P)))
-            f.write("P3: %s\n" % row(P3))
-            f.write("R0_rect: %s\n" % row(np.eye(3)))
-            f.write("Tr_velo_to_cam: %s\n" % row(T[:3]))
-            f.write("Tr_imu_to_velo: %s\n" % row(imu[:3]))
+            f.write(calib_txt)
         lines = []
         for o in ses.labels(frame):
             npts = int(points_in_box(pts_ego, o).sum())
@@ -492,24 +540,47 @@ def export_kitti(ses, out, camera=None, lidar=None, min_lidar_pts=1, progress=No
     return res
 
 
+_RADAR_PCD_FIELDS = ["x", "y", "z", "dyn_prop", "id", "rcs", "vx", "vy", "vx_comp", "vy_comp", "is_quality_valid",
+                     "ambig_state", "x_rms", "y_rms", "invalid_state", "pdh0", "vx_rms", "vy_rms"]
+_RADAR_PCD_TYPES = ["F", "F", "F", "I", "I", "F", "F", "F", "F", "F", "I", "I", "I", "I", "I", "I", "I", "I"]
+_RADAR_PCD_SIZES = [4, 4, 4, 1, 2, 4, 4, 4, 4, 4, 1, 1, 1, 1, 1, 1, 1, 1]
+_RADAR_PCD_DTYPE = np.dtype([
+    ("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("dyn_prop", "<i1"), ("id", "<i2"), ("rcs", "<f4"),
+    ("vx", "<f4"), ("vy", "<f4"), ("vx_comp", "<f4"), ("vy_comp", "<f4"),
+    ("is_quality_valid", "<i1"), ("ambig_state", "<i1"), ("x_rms", "<i1"), ("y_rms", "<i1"),
+    ("invalid_state", "<i1"), ("pdh0", "<i1"), ("vx_rms", "<i1"), ("vy_rms", "<i1"),
+], align=False)
+
+
 def _radar_pcd(path, det, vr_comp=None):
     """nuScenes radar .pcd (binary, 18 fields, as read by RadarPointCloud.from_file)."""
-    fields = ["x", "y", "z", "dyn_prop", "id", "rcs", "vx", "vy", "vx_comp", "vy_comp", "is_quality_valid",
-              "ambig_state", "x_rms", "y_rms", "invalid_state", "pdh0", "vx_rms", "vy_rms"]
-    types = ["F", "F", "F", "I", "I", "F", "F", "F", "F", "F", "I", "I", "I", "I", "I", "I", "I", "I"]
-    sizes = [4, 4, 4, 1, 2, 4, 4, 4, 4, 4, 1, 1, 1, 1, 1, 1, 1, 1]
-    fmt = "<fffbhfffffbbbbbbbb"
     n = len(det)
     header = ("# .PCD v0.7 - Point Cloud Data file format\nVERSION 0.7\nFIELDS %s\nSIZE %s\nTYPE %s\nCOUNT %s\n"
               "WIDTH %d\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS %d\nDATA binary\n" % (
-                  " ".join(fields), " ".join(map(str, sizes)), " ".join(types), " ".join(["1"] * 18), n, n))
+                  " ".join(_RADAR_PCD_FIELDS), " ".join(map(str, _RADAR_PCD_SIZES)),
+                  " ".join(_RADAR_PCD_TYPES), " ".join(["1"] * 18), n, n))
     with open(path, "wb") as f:
         f.write(header.encode())
-        for i, (x, y, z, vr) in enumerate(det):
-            r = math.hypot(x, y) or 1.0
-            vx, vy = vr * x / r, vr * y / r
-            vc = vr if vr_comp is None else vr_comp[i]
-            f.write(struct.pack(fmt, x, y, z, 0, i, 0.0, vx, vy, vc * x / r, vc * y / r, 1, 3, 0, 0, 0, 0, 0, 0))
+        if n:
+            arr = np.zeros(n, dtype=_RADAR_PCD_DTYPE)
+            x = np.asarray(det[:, 0], dtype=np.float64)
+            y = np.asarray(det[:, 1], dtype=np.float64)
+            z = np.asarray(det[:, 2], dtype=np.float64)
+            vr = np.asarray(det[:, 3], dtype=np.float64)
+            r = np.hypot(x, y)
+            r = np.where(r == 0.0, 1.0, r)
+            vc = vr if vr_comp is None else np.asarray(vr_comp, dtype=np.float64)
+            arr["x"] = x
+            arr["y"] = y
+            arr["z"] = z
+            arr["id"] = np.arange(n, dtype=np.int16)
+            arr["vx"] = vr * x / r
+            arr["vy"] = vr * y / r
+            arr["vx_comp"] = vc * x / r
+            arr["vy_comp"] = vc * y / r
+            arr["is_quality_valid"] = 1
+            arr["ambig_state"] = 3
+            f.write(arr.tobytes())
         f.write(b"\n")  # the devkit reader asserts end < len(data) for the last field
 
 
@@ -566,6 +637,8 @@ def export_nuscenes(ses, out, version="v1.0-carla", progress=None):
         st = sample_toks[i]
         tables["sample"].append({"token": st, "timestamp": ts, "scene_token": scene_tok,
                                  "prev": sample_toks[i - 1] if i else "", "next": sample_toks[i + 1] if i + 1 < len(sample_toks) else ""})
+        cached_lidar = None
+        cached_radars = {}
         for n, ch in channels.items():
             src = ses.file(n, frame)
             if src is None:
@@ -578,6 +651,8 @@ def export_nuscenes(ses, out, version="v1.0-carla", progress=None):
                 fmt = rel.rsplit(".", 1)[1]
             elif kind == "lidar":
                 p = ses.lidar_points(n, frame).astype(np.float32)
+                if n == lidar_name:
+                    cached_lidar = p
                 p5 = np.zeros((len(p), 5), np.float32)
                 p5[:, :4] = p
                 p5[:, 1] *= -1.0
@@ -587,15 +662,16 @@ def export_nuscenes(ses, out, version="v1.0-carla", progress=None):
                 h = w = 0
                 fmt = "pcd"
             else:
-                det = ses.radar_points(n, frame)
+                det_raw = ses.radar_points(n, frame)
+                cached_radars[n] = det_raw
                 # vx_comp / vy_comp: without the radar's own motion (CARLA measures
                 # relative to the sensor): add the ego velocity along each ray.
                 v_world = np.array(ego.get("velocity", [0.0, 0.0, 0.0]), dtype=float)
                 v_radar = (M[:3, :3] @ ses.extrinsic[n][:3, :3]).T @ v_world
-                rng = np.linalg.norm(det[:, :3], axis=1)
+                rng = np.linalg.norm(det_raw[:, :3], axis=1)
                 rng[rng == 0] = 1.0
-                vr_comp = det[:, 3] + (det[:, :3] @ v_radar) / rng
-                det = det * np.array([1, -1, 1, 1])
+                vr_comp = det_raw[:, 3] + (det_raw[:, :3] @ v_radar) / rng
+                det = det_raw * np.array([1, -1, 1, 1])
                 rel = base + ".pcd"
                 _radar_pcd(os.path.join(out, rel), det, vr_comp)
                 h = w = 0
@@ -612,9 +688,17 @@ def export_nuscenes(ses, out, version="v1.0-carla", progress=None):
         # Annotations in the global frame. Boxes are upright in the world (yaw
         # only), so points are counted there too: with the ego pitched or rolled
         # an upright box in the ego frame would hold different points.
-        pts_w = ses.to_ego(lidar_name, ses.lidar_points(lidar_name, frame)) @ M[:3, :3].T + M[:3, 3] if lidar_name else np.zeros((0, 3))
-        rad_w = (np.concatenate([ses.to_ego(r, ses.radar_points(r, frame)) for r in radar_names]) @ M[:3, :3].T + M[:3, 3]
-                 if radar_names else np.zeros((0, 3)))
+        if lidar_name:
+            lpts = cached_lidar if cached_lidar is not None else ses.lidar_points(lidar_name, frame)
+            pts_w = ses.to_ego(lidar_name, lpts) @ M[:3, :3].T + M[:3, 3]
+        else:
+            pts_w = np.zeros((0, 3))
+        if radar_names:
+            rlist = [ses.to_ego(r, cached_radars[r] if r in cached_radars else ses.radar_points(r, frame))
+                     for r in radar_names]
+            rad_w = np.concatenate(rlist) @ M[:3, :3].T + M[:3, 3]
+        else:
+            rad_w = np.zeros((0, 3))
         yaw_ego_world = ego["pose"]["yaw"]
         for o in ses.labels(frame):
             cls = o["class"]

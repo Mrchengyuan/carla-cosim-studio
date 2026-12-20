@@ -29,6 +29,7 @@ enforced every frame. Near a GB limit, queued frames are flushed before
 another one is accepted so queued writes cannot overshoot the limit.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
 import math
@@ -351,8 +352,13 @@ class DataCollector:
                 nav = self._nav_record(datas)
                 if nav:
                     rec["sensors"] = nav
-            self.q.put((frame, datas, self._ego_state(frame),
-                        self._labels() if self.cfg.get("labels", True) else None, rec))  # blocks if the writer falls behind
+            self._cur_snap = self.world.get_snapshot() if hasattr(self.world, "get_snapshot") else None
+            try:
+                ego_st = self._ego_state(frame)
+                lbl = self._labels() if self.cfg.get("labels", True) else None
+            finally:
+                self._cur_snap = None
+            self.q.put((frame, datas, ego_st, lbl, rec))  # blocks if the writer falls behind
             self.frames += 1
         self._last_frame = frame
         self._check_limits()
@@ -379,7 +385,9 @@ class DataCollector:
         """IMU / GNSS of a sample for frames/<frame>.json, in CarSim axes and
         units like the algorithm's scene["sensors"] (ego/ keeps CARLA's raw values)."""
         import scene as scn
-        units = scn.Units(self.cfg.get("units"))
+        units = getattr(self, "_units", None)
+        if units is None:
+            units = self._units = scn.Units(self.cfg.get("units"))
         return {s["name"]: {"type": s["type"], "data": scn.imu_gnss(s["type"], d, units)}
                 for s, d in zip(self.sensor_cfgs, datas) if s["type"] in ("imu", "gnss")}
 
@@ -391,8 +399,13 @@ class DataCollector:
             self.done, self.stop_reason = True, "达到时长上限"
         elif c.get("max_gb") and self.bytes >= float(c["max_gb"]) * 1e9:
             self.done, self.stop_reason = True, "达到容量上限"
-        elif (disk_info(self.root)["free_gb"] or 0.0) < DISK_RESERVE_GB:  # None: the drive went away
-            self.done, self.stop_reason = True, "磁盘剩余空间不足或输出盘已不可用，已自动停止"
+        else:
+            now = time.monotonic()
+            last = getattr(self, "_disk_checked", None)
+            if last is None or now - last >= 1.0:
+                self._disk_checked = now
+                if (disk_info(self.root)["free_gb"] or 0.0) < DISK_RESERVE_GB:  # None: the drive went away
+                    self.done, self.stop_reason = True, "磁盘剩余空间不足或输出盘已不可用，已自动停止"
 
     def _emit_stats(self, force=False):
         now = time.time()
@@ -408,12 +421,18 @@ class DataCollector:
     # ------------------------------------------------------------- ground truth
     def _ego_state(self, frame):
         v = self.ego
-        t = v.get_transform()
+        snap = getattr(self, "_cur_snap", None)
+        if snap is None:
+            snap = self.world.get_snapshot()
+        es = snap.find(v.id) if hasattr(snap, "find") else None
+        t = es.get_transform() if es is not None else v.get_transform()
         c = v.get_control()
-        snap = self.world.get_snapshot()
+        vel = es.get_velocity() if es is not None else v.get_velocity()
+        ang = es.get_angular_velocity() if es is not None else v.get_angular_velocity()
+        acc = es.get_acceleration() if es is not None else v.get_acceleration()
         st = {"frame": frame, "timestamp": snap.timestamp.elapsed_seconds, "pose": _tf_dict(t),
-              "velocity": _vec(v.get_velocity()), "angular_velocity": _vec(v.get_angular_velocity()),
-              "acceleration": _vec(v.get_acceleration()),
+              "velocity": _vec(vel), "angular_velocity": _vec(ang),
+              "acceleration": _vec(acc),
               "control": {"throttle": c.throttle, "steer": c.steer, "brake": c.brake, "gear": c.gear}}
         try:
             st.update(self.extra_state())
@@ -421,37 +440,97 @@ class DataCollector:
             st["extra_error"] = str(e)
         return st
 
-    def _labels(self):
-        ego_tf = self.ego.get_transform()
-        inv = np.array(ego_tf.get_inverse_matrix())
-        radius = float(self.cfg.get("label_radius", 80.0))
-        objs = []
-        for a in self.world.get_actors():
+    def _actor_info(self, aid):
+        cache = getattr(self, "_actor_meta", None)
+        if cache is None:
+            cache = self._actor_meta = {}
+        info = cache.get(aid, False)
+        if info is False:
+            a = self.world.get_actor(aid)
+            if a is None:
+                return None
             tid = a.type_id
-            if a.id == self.ego.id or not (tid.startswith("vehicle.") or tid.startswith("walker.pedestrian")):
-                continue
-            t = a.get_transform()
-            if t.location.distance(ego_tf.location) > radius:
-                continue
-            bb = a.bounding_box
-            c_world = t.transform(bb.location)
-            c_ego = inv @ np.array([c_world.x, c_world.y, c_world.z, 1.0])
-            objs.append({"id": a.id, "type_id": tid,
-                         "class": "pedestrian" if tid.startswith("walker") else a.attributes.get("base_type", "car") or "car",
-                         "center_ego": c_ego[:3].tolist(), "extent": _vec(bb.extent),
-                         "yaw_ego": (t.rotation.yaw - ego_tf.rotation.yaw + 180.0) % 360.0 - 180.0,
-                         "world": _tf_dict(t), "velocity": _vec(a.get_velocity())})
+            if tid.startswith("vehicle.") or tid.startswith("walker.pedestrian"):
+                cls = "pedestrian" if tid.startswith("walker") else a.attributes.get("base_type", "car") or "car"
+                info = (tid, cls, a.bounding_box)
+            else:
+                info = None
+            cache[aid] = info
+        return info
+
+    def _labels(self):
+        snap = getattr(self, "_cur_snap", None)
+        if snap is None and hasattr(self.world, "get_snapshot"):
+            snap = self.world.get_snapshot()
+        es = snap.find(self.ego.id) if (snap is not None and hasattr(snap, "find")) else None
+        ego_tf = es.get_transform() if es is not None else self.ego.get_transform()
+        inv = np.asarray(ego_tf.get_inverse_matrix(), dtype=np.float64)
+        i00, i01, i02, i03 = float(inv[0, 0]), float(inv[0, 1]), float(inv[0, 2]), float(inv[0, 3])
+        i10, i11, i12, i13 = float(inv[1, 0]), float(inv[1, 1]), float(inv[1, 2]), float(inv[1, 3])
+        i20, i21, i22, i23 = float(inv[2, 0]), float(inv[2, 1]), float(inv[2, 2]), float(inv[2, 3])
+        radius = float(self.cfg.get("label_radius", 80.0))
         el = ego_tf.location
+        ex, ey, ez = el.x, el.y, el.z
+        r2 = radius * radius
+        ego_yaw = ego_tf.rotation.yaw
+        objs = []
+        use_snap = snap is not None and hasattr(snap, "__iter__") and hasattr(self.world, "get_actor")
+        if use_snap:
+            for a in snap:
+                aid = a.id
+                if aid == self.ego.id:
+                    continue
+                info = self._actor_info(aid)
+                if info is None:
+                    continue
+                t = a.get_transform()
+                tl = t.location
+                dx, dy, dz = tl.x - ex, tl.y - ey, tl.z - ez
+                if dx * dx + dy * dy + dz * dz > r2:
+                    continue
+                tid, cls, bb = info
+                cw = t.transform(carla.Location(bb.location.x, bb.location.y, bb.location.z))
+                cx, cy, cz = cw.x, cw.y, cw.z
+                objs.append({"id": aid, "type_id": tid, "class": cls,
+                             "center_ego": [i00 * cx + i01 * cy + i02 * cz + i03,
+                                            i10 * cx + i11 * cy + i12 * cz + i13,
+                                            i20 * cx + i21 * cy + i22 * cz + i23],
+                             "extent": _vec(bb.extent),
+                             "yaw_ego": (t.rotation.yaw - ego_yaw + 180.0) % 360.0 - 180.0,
+                             "world": _tf_dict(t), "velocity": _vec(a.get_velocity())})
+        else:
+            for a in self.world.get_actors():
+                tid = a.type_id
+                if a.id == self.ego.id or not (tid.startswith("vehicle.") or tid.startswith("walker.pedestrian")):
+                    continue
+                t = a.get_transform()
+                if t.location.distance(ego_tf.location) > radius:
+                    continue
+                bb = a.bounding_box
+                cw = t.transform(bb.location)
+                cx, cy, cz = cw.x, cw.y, cw.z
+                objs.append({"id": a.id, "type_id": tid,
+                             "class": "pedestrian" if tid.startswith("walker") else a.attributes.get("base_type", "car") or "car",
+                             "center_ego": [i00 * cx + i01 * cy + i02 * cz + i03,
+                                            i10 * cx + i11 * cy + i12 * cz + i13,
+                                            i20 * cx + i21 * cy + i22 * cz + i23],
+                             "extent": _vec(bb.extent),
+                             "yaw_ego": (t.rotation.yaw - ego_yaw + 180.0) % 360.0 - 180.0,
+                             "world": _tf_dict(t), "velocity": _vec(a.get_velocity())})
         for oid, lab, c, yaw, ext in self._map_cars:  # seen by the sensors like any car
             if lab in ("Bicycle", "Motorcycle"):  # parked, no rider: the exporters take these as ridden
                 continue
-            if math.dist(c, (el.x, el.y, el.z)) > radius:
+            dx, dy, dz = c[0] - ex, c[1] - ey, c[2] - ez
+            if dx * dx + dy * dy + dz * dz > r2:
                 continue
-            c_ego = inv @ np.array([c[0], c[1], c[2], 1.0])
+            cx, cy, cz = c[0], c[1], c[2]
             objs.append({"id": oid, "type_id": "map." + lab, "class": lab.lower(),
-                         "center_ego": c_ego[:3].tolist(), "extent": list(ext),
-                         "yaw_ego": (yaw - ego_tf.rotation.yaw + 180.0) % 360.0 - 180.0,
-                         "world": {"x": c[0], "y": c[1], "z": c[2], "roll": 0.0, "pitch": 0.0, "yaw": yaw},
+                         "center_ego": [i00 * cx + i01 * cy + i02 * cz + i03,
+                                        i10 * cx + i11 * cy + i12 * cz + i13,
+                                        i20 * cx + i21 * cy + i22 * cz + i23],
+                         "extent": list(ext),
+                         "yaw_ego": (yaw - ego_yaw + 180.0) % 360.0 - 180.0,
+                         "world": {"x": cx, "y": cy, "z": cz, "roll": 0.0, "pitch": 0.0, "yaw": yaw},
                          "velocity": [0.0, 0.0, 0.0]})
         return {"objects": objs}
 
@@ -467,74 +546,95 @@ class DataCollector:
         except ImportError as e:  # keep draining the queue, or the simulation blocks on it
             Image = None
             self.errors.append("无法保存图像：缺少 Pillow（pip install pillow）：%s" % e)
-        while True:
-            item = self.q.get()
-            if item is None:
-                self.q.task_done()
-                return
-            frame, datas, ego, labels, rec = item
-            try:
-                for s, d in zip(self.sensor_cfgs, datas):
-                    if d is None:
-                        continue
-                    base = os.path.join(self.root, s["name"], "%06d" % frame)
-                    k = s["type"]
-                    if k in rigmod.CAMERA_TYPES:
-                        bgra = np.frombuffer(d.raw_data, dtype=np.uint8).reshape(d.height, d.width, 4)
-                        rgb = np.ascontiguousarray(bgra[:, :, 2::-1])
-                        if k == "depth":  # (no Pillow needed)
-                            path = base + ".npy"
-                            np.save(path, scn.depth_m(bgra, s))
-                        elif Image is None:
+        n_heavy = sum(1 for s in self.sensor_cfgs if s["type"] in rigmod.CAMERA_TYPES or s["type"] in ("lidar", "radar"))
+        pool = ThreadPoolExecutor(max_workers=min(4, n_heavy)) if n_heavy >= 2 else None
+
+        def write_sensor(s, d, base):
+            k = s["type"]
+            if k in rigmod.CAMERA_TYPES:
+                bgra = np.frombuffer(d.raw_data, dtype=np.uint8).reshape(d.height, d.width, 4)
+                if k == "depth":  # (no Pillow needed, skip RGB copy)
+                    path = base + ".npy"
+                    np.save(path, scn.depth_m(bgra, s))
+                    return os.path.getsize(path)
+                if Image is None:
+                    return 0
+                rgb = np.ascontiguousarray(bgra[:, :, 2::-1])
+                if k == "rgb" and fmt == "jpg":
+                    path = base + ".jpg"
+                    Image.fromarray(rgb).save(path, quality=quality)
+                else:  # segmentation must stay lossless (compress_level=1: ~4x faster)
+                    path = base + ".png"
+                    Image.fromarray(rgb).save(path, compress_level=1)
+                return os.path.getsize(path)
+            if k == "lidar":
+                pts = scn.lidar_iso(d.raw_data)
+                path = base + (".npy" if pc_fmt == "npy" else ".bin")
+                if pc_fmt == "npy":
+                    np.save(path, pts)
+                else:
+                    pts.tofile(path)
+                return os.path.getsize(path)
+            if k == "radar":
+                pts = scn.radar_iso(d.raw_data, units.speed, units.angle)
+                path = base + ".csv"
+                np.savetxt(path, pts, delimiter=",", fmt="%.4f")
+                return os.path.getsize(path)
+            return 0
+
+        try:
+            while True:
+                item = self.q.get()
+                if item is None:
+                    self.q.task_done()
+                    return
+                frame, datas, ego, labels, rec = item
+                try:
+                    futs = []
+                    for s, d in zip(self.sensor_cfgs, datas):
+                        if d is None:
                             continue
-                        elif k == "rgb" and fmt == "jpg":
-                            path = base + ".jpg"
-                            Image.fromarray(rgb).save(path, quality=quality)
-                        else:  # segmentation must stay lossless
-                            path = base + ".png"
-                            Image.fromarray(rgb).save(path)
-                    elif k == "lidar":
-                        pts = scn.lidar_iso(d.raw_data)
-                        path = base + (".npy" if pc_fmt == "npy" else ".bin")
-                        if pc_fmt == "npy":
-                            np.save(path, pts)
+                        k = s["type"]
+                        if k == "imu":
+                            ego["imu"] = {"accelerometer": _vec(d.accelerometer), "gyroscope": _vec(d.gyroscope),
+                                          "compass": d.compass}
+                            continue
+                        if k == "gnss":
+                            ego["gnss"] = {"lat": d.latitude, "lon": d.longitude, "alt": d.altitude}
+                            continue
+                        if k not in rigmod.CAMERA_TYPES and k not in ("lidar", "radar"):
+                            for ev in d:
+                                e = {"sensor": s["name"], "frame": ev.frame}
+                                other = getattr(ev, "other_actor", None)
+                                if other is not None:
+                                    e["other_actor"] = {"id": other.id, "type_id": other.type_id}
+                                if hasattr(ev, "normal_impulse"):
+                                    e["normal_impulse"] = _vec(ev.normal_impulse)
+                                if hasattr(ev, "crossed_lane_markings"):
+                                    e["crossed_lane_markings"] = [str(m.type) for m in ev.crossed_lane_markings]
+                                ego.setdefault("events", []).append(e)
+                            continue
+                        base = os.path.join(self.root, s["name"], "%06d" % frame)
+                        if pool is not None:
+                            futs.append(pool.submit(write_sensor, s, d, base))
                         else:
-                            pts.tofile(path)
-                    elif k == "radar":
-                        pts = scn.radar_iso(d.raw_data, units.speed, units.angle)
-                        path = base + ".csv"
-                        np.savetxt(path, pts, delimiter=",", fmt="%.4f")
-                    elif k == "imu":
-                        ego["imu"] = {"accelerometer": _vec(d.accelerometer), "gyroscope": _vec(d.gyroscope),
-                                      "compass": d.compass}
-                        continue
-                    elif k == "gnss":
-                        ego["gnss"] = {"lat": d.latitude, "lon": d.longitude, "alt": d.altitude}
-                        continue
-                    else:  # event sensors: every event of this frame
-                        for ev in d:
-                            e = {"sensor": s["name"], "frame": ev.frame}
-                            other = getattr(ev, "other_actor", None)
-                            if other is not None:
-                                e["other_actor"] = {"id": other.id, "type_id": other.type_id}
-                            if hasattr(ev, "normal_impulse"):
-                                e["normal_impulse"] = _vec(ev.normal_impulse)
-                            if hasattr(ev, "crossed_lane_markings"):
-                                e["crossed_lane_markings"] = [str(m.type) for m in ev.crossed_lane_markings]
-                            ego.setdefault("events", []).append(e)
-                        continue
-                    self.bytes += os.path.getsize(path)
-                if rec is not None:
-                    self.recorder.write(rec, rec["exports"], rec.get("action"))
-                for sub, obj in (("ego", ego), ("labels", labels), ("frames", rec)):
-                    if obj is None:
-                        continue
-                    path = os.path.join(self.root, sub, "%06d.json" % frame)
-                    with open(path + ".tmp", "w", encoding="utf-8") as f:  # no half-written file after a crash
-                        json.dump(obj, f)
-                    os.replace(path + ".tmp", path)
-                    self.bytes += os.path.getsize(path)
-            except Exception as e:
-                self.errors.append("写入第 %d 帧失败：%s" % (frame, e))
-            del self.errors[:-100]
-            self.q.task_done()
+                            self.bytes += write_sensor(s, d, base)
+                    for fut in futs:
+                        self.bytes += fut.result()
+                    if rec is not None:
+                        self.recorder.write(rec, rec["exports"], rec.get("action"))
+                    for sub, obj in (("ego", ego), ("labels", labels), ("frames", rec)):
+                        if obj is None:
+                            continue
+                        path = os.path.join(self.root, sub, "%06d.json" % frame)
+                        with open(path + ".tmp", "w", encoding="utf-8") as f:  # no half-written file after a crash
+                            json.dump(obj, f)
+                        os.replace(path + ".tmp", path)
+                        self.bytes += os.path.getsize(path)
+                except Exception as e:
+                    self.errors.append("写入第 %d 帧失败：%s" % (frame, e))
+                del self.errors[:-100]
+                self.q.task_done()
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)

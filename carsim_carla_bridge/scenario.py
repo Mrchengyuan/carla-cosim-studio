@@ -158,6 +158,14 @@ def _at(wp, lateral, yaw_extra=0.0):
     return carla.Transform(loc, carla.Rotation(yaw=tf.rotation.yaw + yaw_extra))
 
 
+def _advance_to(cur, cur_s, target_s):
+    """Advance incrementally along a lane from cur_s to target_s (>= cur_s)."""
+    if target_s <= cur_s + 1e-9:
+        return cur, cur_s
+    nxt = _ahead(cur, target_s - cur_s)
+    return (nxt, target_s) if nxt is not None else (None, target_s)
+
+
 def layout(cmap, spawn, closures):
     """What to place: [(blueprint id, carla.Transform, closure number)] and a
     summary per closure. spawn: the ego's spawn transform. ValueError when a
@@ -185,38 +193,44 @@ def layout(cmap, spawn, closures):
         outer = 1.0 if c["lane"] >= 0 else -1.0
         total = c["taper_m"] + c["length_m"]
         count = 0
-        # Along the taper: diagonally across the lane.
+        # Along the taper: diagonally across the lane (incremental O(N) walk).
         if c["taper_m"] > 0:
             n = max(2, int(round(c["taper_m"] / sp_taper)) + 1)
             half = lane0.lane_width / 2 - 0.25
+            slope = math.degrees(math.atan2(-2.0 * outer * half, c["taper_m"]))  # the diagonal's direction
+            yaw_extra = slope if c["kind"] == "barrier" else 0.0
+            cur_wp, cur_s = lane0, 0.0
             for j in range(n):
                 s = c["taper_m"] * j / (n - 1)
-                wp = _ahead(lane0, s)
-                if wp is None:
+                cur_wp, cur_s = _advance_to(cur_wp, cur_s, s)
+                if cur_wp is None:
                     raise ValueError("%s：封道范围内路就到头了" % what)
                 lat = outer * half * (1.0 - 2.0 * j / (n - 1))
-                slope = math.degrees(math.atan2(-2.0 * outer * half, c["taper_m"]))  # the diagonal's direction
-                items.append((model, _at(wp, lat, slope if c["kind"] == "barrier" else 0.0), num))
+                items.append((model, _at(cur_wp, lat, yaw_extra), num))
                 count += 1
         # Along the closed stretch: a line on each boundary with a drivable lane beside it. The outer
         # boundary's line starts where the taper starts (traffic passes it there already).
+        arrow_s = min(total, c["taper_m"] + 6.0)
+        arrow_wp = None
         for side in (-1.0, 1.0):
             neighbour = _side(lane0, -1 if side < 0 else 1)
             if neighbour is None:
                 continue
             s0 = 0.0 if side == outer else c["taper_m"]
             s = s0 + (sp_line if side == outer and c["taper_m"] > 0 else 0.0)
+            cur_wp, cur_s = lane0, 0.0
+            lat_off = side * (lane0.lane_width / 2 - 0.25)
             while s <= total + 1e-6:
-                wp = _ahead(lane0, s)
-                if wp is None:
+                cur_wp, cur_s = _advance_to(cur_wp, cur_s, s)
+                if cur_wp is None:
                     raise ValueError("%s：封道范围内路就到头了" % what)
-                items.append((model, _at(wp, side * (lane0.lane_width / 2 - 0.25)), num))
+                items.append((model, _at(cur_wp, lat_off), num))
                 count += 1
                 s += sp_line
         # The arrow board, behind the taper in the closed lane, its lamp panel towards the traffic.
-        wp = _ahead(lane0, min(total, c["taper_m"] + 6.0))
-        if wp is not None:
-            items.append((ARROW, _at(wp, 0.0, -90.0), num))
+        arrow_wp = _ahead(lane0, arrow_s)
+        if arrow_wp is not None:
+            items.append((ARROW, _at(arrow_wp, 0.0, -90.0), num))
             count += 1
         summary.append(dict(c, number=num, props=count, lane_id=lane0.lane_id, road_id=lane0.road_id))
     return items, summary
@@ -399,7 +413,7 @@ class Movers:
         (x0, y0, z0, h0), (x1, y1, z1, h1) = path[i], path[j]
         return x0 + k * (x1 - x0), y0 + k * (y1 - y0), z0 + k * (z1 - z0), h0 + k * _wrap(h1 - h0)
 
-    def _pose(self, p, st):
+    def _pose_yaw(self, p, st):
         x, y, z, yaw = self._at_s(p, st["s"])
         r = math.radians(yaw)
         rx, ry = -math.sin(r), math.cos(r)  # CARLA's right vector (y right)
@@ -409,26 +423,35 @@ class Movers:
             heading = yaw + (90.0 if st["lat1"] > st["lat0"] else -90.0)
         elif st["v"] > 0.1 and st["lat_v"]:
             heading = yaw + math.degrees(math.atan2(st["lat_v"], st["v"]))
-        return carla.Location(x + rx * st["lat"], y + ry * st["lat"], z + lift), heading
+        return carla.Location(x + rx * st["lat"], y + ry * st["lat"], z + lift), heading, yaw
 
-    def step(self, dt):
+    def _pose(self, p, st):
+        loc, heading, _ = self._pose_yaw(p, st)
+        return loc, heading
+
+    def step(self, dt, ego_loc=None):
         """Before a world tick: advance every actor by dt (the first call only places them)."""
         first = not self.started
         self.started = True
-        try:
-            eloc = self.ego.get_transform().location
-        except RuntimeError:
-            eloc = None
+        eloc = ego_loc
+        if not first and eloc is None and any(
+                st is not None and not st["go"] and p["type"] != "slow_car"
+                for p, st in zip(self.plans, self.state)):
+            try:
+                eloc = self.ego.get_transform().location
+            except RuntimeError:
+                eloc = None
         batch = []
         for p, st in zip(self.plans, self.state):
             if st is None:
                 continue
-            loc_now, _ = self._pose(p, st)
             if not first:
-                gap = loc_now.distance(eloc) if eloc is not None else 1e9
-                if not st["go"] and p["type"] != "slow_car" and gap <= p["trigger_m"]:
-                    st["go"] = True
                 t = p["type"]
+                if not st["go"] and t != "slow_car":
+                    loc_now, _, _ = self._pose_yaw(p, st)
+                    gap = loc_now.distance(eloc) if eloc is not None else 1e9
+                    if gap <= p["trigger_m"]:
+                        st["go"] = True
                 st["lat_v"] = 0.0
                 if t == "lead_brake" and st["go"]:
                     st["v"] = max(0.0, st["v"] - p["param"] * dt)
@@ -445,13 +468,13 @@ class Movers:
                     st["lat"] += move
                     st["lat_v"] = move / dt
                 if t != "pedestrian":
-                    st["s"] = min(st["s"] + st["v"] * dt, (len(p["path"]) - 1) * PATH_STEP)
-                    if st["s"] >= (len(p["path"]) - 1) * PATH_STEP:
+                    max_s = (len(p["path"]) - 1) * PATH_STEP
+                    st["s"] = min(st["s"] + st["v"] * dt, max_s)
+                    if st["s"] >= max_s:
                         st["v"] = 0.0  # the end of its road: it stops there
-            loc, heading = self._pose(p, st)
+            loc, heading, yaw = self._pose_yaw(p, st)
             batch.append(carla.command.ApplyTransform(st["id"], carla.Transform(loc, carla.Rotation(yaw=heading))))
             # Its velocity in CARLA's world frame: along the road plus the sideways part.
-            _, _, _, yaw = self._at_s(p, st["s"])
             r = math.radians(yaw)
             fwd = st["v"] if p["type"] != "pedestrian" else 0.0
             self.velocities[st["id"]] = (math.cos(r) * fwd - math.sin(r) * st["lat_v"],

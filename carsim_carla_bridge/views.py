@@ -108,20 +108,74 @@ class _Bev:
         return img
 
 
+_PIL_Image = None
+_RADAR_WHITE = np.array([235, 235, 235], np.float32)
+_RADAR_RED = np.array([255, 70, 60], np.float32)
+_RADAR_BLUE = np.array([70, 140, 255], np.float32)
+
+
+def _pil_image():
+    global _PIL_Image
+    if _PIL_Image is None:
+        from PIL import Image  # only for a GUI that asks for JPEG
+        _PIL_Image = Image
+    return _PIL_Image
+
+
+def encode_jpeg_bytes(rgb, quality=80):
+    """RGB image (h x w x 3, uint8) -> raw JPEG bytes."""
+    buf = io.BytesIO()
+    _pil_image().fromarray(np.ascontiguousarray(rgb)).save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
 def encode_jpeg(rgb, quality=80):
     """RGB image (h x w x 3, uint8) -> base64 JPEG."""
-    from PIL import Image  # only for a GUI that asks for JPEG
-    buf = io.BytesIO()
-    Image.fromarray(np.ascontiguousarray(rgb)).save(buf, format="JPEG", quality=quality)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    return base64.b64encode(encode_jpeg_bytes(rgb, quality=quality)).decode("ascii")
 
 
 class ViewStreamer:
-    def __init__(self, emit):
+    def __init__(self, emit, emit_binary=None):
         self.emit = emit
+        self.emit_binary = emit_binary
         self.views = {}          # id -> {"actor", "spec", "period", "last", ...}
         self.lock = threading.Lock()
         self.jpeg = False        # frames as JPEG (the GUI's hello asked: remote_backend)
+        self.binary = False      # raw binary frame wire format (opt-in via hello)
+        self._pending = {}       # vid -> (v, rgb, frame_no) latest unencoded/unsent frame
+        self._pend_lock = threading.Lock()
+        self._pend_ev = threading.Event()
+        self._enc_thread = None
+
+    def _ensure_encoder(self):
+        if self._enc_thread is not None and self._enc_thread.is_alive():
+            return
+        self._enc_thread = threading.Thread(target=self._encode_loop, daemon=True)
+        self._enc_thread.start()
+
+    def _encode_loop(self):
+        while True:
+            self._pend_ev.wait(0.2)
+            self._pend_ev.clear()
+            while True:
+                with self._pend_lock:
+                    if not self._pending:
+                        break
+                    vid, item = self._pending.popitem()
+                v, rgb, frame_no = item
+                if v.get("dead") or self.emit_binary is None:
+                    continue
+                try:
+                    h, w = int(rgb.shape[0]), int(rgb.shape[1])
+                    if self.jpeg:
+                        payload = encode_jpeg_bytes(rgb)
+                        is_jpeg = True
+                    else:
+                        payload = np.ascontiguousarray(rgb).tobytes()
+                        is_jpeg = False
+                    self.emit_binary(vid, w, h, int(frame_no), is_jpeg, payload)
+                except Exception as e:
+                    print("view %s binary emit failed: %s" % (vid, e), flush=True)
 
     def specs(self):
         return [dict(v["spec"]) for v in self.views.values()]
@@ -129,6 +183,8 @@ class ViewStreamer:
     def stop(self, notify=True):
         with self.lock:
             views, self.views = self.views, {}
+        with self._pend_lock:
+            self._pending.clear()
         for v in views.values():
             v["dead"] = True  # late callbacks of this actor are ignored
             try:
@@ -214,6 +270,14 @@ class ViewStreamer:
                 return
             v["last"] = now
             rgb = self._render(v, data)
+            if self.binary and self.emit_binary is not None:
+                # Copy camera slice so CARLA's buffer is free; drop stale frames before JPEG encoding.
+                buf_rgb = np.ascontiguousarray(rgb)
+                self._ensure_encoder()
+                with self._pend_lock:
+                    self._pending[vid] = (v, buf_rgb, data.frame)
+                self._pend_ev.set()
+                return
             jpeg = encode_jpeg(rgb) if self.jpeg else None
         except Exception as e:  # never kill the sensor thread
             print("view %s render failed: %s" % (vid, e), flush=True)
@@ -230,19 +294,27 @@ class ViewStreamer:
         the sensor (lidar) or radial velocity (radar). The full mount pose, so a
         pitched or rolled sensor lands where CARLA puts its points."""
         m = v["mount"]
+        rot_t = v.get("_M_rot_T")
+        if rot_t is None:
+            M = np.asarray(m.get_matrix(), dtype=np.float32)  # sensor -> vehicle
+            rot_t = np.ascontiguousarray(M[:3, :3].T)
+            t_vec = M[:3, 3].copy()
+            v["_M_rot_T"], v["_M_t"], v["_M_z"] = rot_t, t_vec, np.float32(m.location.z)
+        else:
+            t_vec = v["_M_t"]
         if v["kind"] == "lidar":
             p = np.frombuffer(data.raw_data, dtype=np.float32).reshape(-1, 4)
-            xyz = p[:, :3].astype(np.float64)
+            xyz = p[:, :3]
             val = None
         else:
             d = np.frombuffer(data.raw_data, dtype=np.float32).reshape(-1, 4)  # velocity, azimuth, altitude, depth
-            vel, az, alt, dep = (d[:, i].astype(np.float64) for i in range(4))
-            xyz = np.stack([dep * np.cos(alt) * np.cos(az), dep * np.cos(alt) * np.sin(az), dep * np.sin(alt)], 1)
+            vel, az, alt, dep = d[:, 0], d[:, 1], d[:, 2], d[:, 3]
+            ca = np.cos(alt)
+            xyz = np.stack([dep * ca * np.cos(az), dep * ca * np.sin(az), dep * np.sin(alt)], 1)
             val = vel
-        M = np.array(m.get_matrix())  # sensor -> vehicle
-        veh = xyz @ M[:3, :3].T + M[:3, 3]
+        veh = xyz @ rot_t + t_vec
         if val is None:
-            val = veh[:, 2] - m.location.z  # colour by height relative to the sensor
+            val = veh[:, 2] - v["_M_z"]  # colour by height relative to the sensor
         return np.stack([veh[:, 0], veh[:, 1], val], 1)
 
     def _render(self, v, data):
@@ -255,13 +327,12 @@ class ViewStreamer:
             return np.frombuffer(data.raw_data, dtype=np.uint8).reshape(data.height, data.width, 4)[:, :, 2::-1]
         pts = np.concatenate([b[1] for b in v["buf"]]) if v["buf"] else np.zeros((0, 3), np.float32)
         if kind == "lidar":
-            idx = np.clip((pts[:, 2] + 2.5) / 4.0 * 255, 0, 255).astype(np.int32)
+            idx = np.clip((pts[:, 2] + np.float32(2.5)) * np.float32(255.0 / 4.0), 0, 255).astype(np.int32)
             return v["bev"].draw(pts[:, 0], pts[:, 1], _LUT[idx], dot=1)
         # Radar: velocity is relative to the sensor: red = closing in, blue = moving
         # away, white = same speed (a static object reads as closing while the ego drives).
         vel = pts[:, 2]
-        t = np.clip(np.abs(vel) / 10.0, 0, 1)[:, None]
-        white = np.array([235, 235, 235], np.float32)
-        tint = np.where(vel[:, None] < 0, np.array([255, 70, 60], np.float32), np.array([70, 140, 255], np.float32))
-        cols = (white * (1 - t) + tint * t).astype(np.uint8)
+        t = np.clip(np.abs(vel) * np.float32(0.1), 0.0, 1.0)[:, None]
+        tint = np.where(vel[:, None] < 0, _RADAR_RED, _RADAR_BLUE)
+        cols = (_RADAR_WHITE * (np.float32(1.0) - t) + tint * t).astype(np.uint8)
         return v["bev"].draw(pts[:, 0], pts[:, 1], cols, dot=3)

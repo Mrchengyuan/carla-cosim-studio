@@ -32,12 +32,16 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pychrono as chrono  # noqa: E402
 import pychrono.vehicle as veh  # noqa: E402
 
-from chrono_plant import ChronoBMWPlant, _cardan_zyx  # noqa: E402
-from kmppi_config import KMPPIConfig  # noqa: E402
+if __package__:
+    from .chrono_plant import ChronoBMWPlant, _cardan_zyx  # noqa: E402
+    from .kmppi_config import KMPPIConfig  # noqa: E402
+else:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from chrono_plant import ChronoBMWPlant, _cardan_zyx  # noqa: E402
+    from kmppi_config import KMPPIConfig  # noqa: E402
 
 STEP = 1e-3            # s, the multibody step (chrono_plant's step_size): CarSim's t_step
 TERRAIN_HALF = 3000.0  # m, the flat ground reaches this far from the start (chrono_plant sizes it from R_traj)

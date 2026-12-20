@@ -23,7 +23,10 @@ import numpy as np
 import pychrono as chrono
 import pychrono.vehicle as veh
 
-from kmppi_config import KMPPIConfig
+if __package__:
+    from .kmppi_config import KMPPIConfig
+else:
+    from kmppi_config import KMPPIConfig
 
 veh.SetVehicleDataPath(chrono.GetChronoDataPath() + "vehicle/")
 

@@ -18,6 +18,11 @@ problem 要提供：
 """
 import numpy as np
 
+try:
+    import nmpc_fast
+except Exception:
+    nmpc_fast = None
+
 EPS = 1e-5
 ALPHAS = np.array([1.0, 0.5, 0.25, 0.1])
 
@@ -34,6 +39,31 @@ def _fd_jac(fun, x, u, eps=EPS):
     J = (f[..., 1:, :] - f0[..., None, :]) / eps                   # (..., n, m)
     J = np.swapaxes(J, -1, -2)                                     # (..., m, n)
     return f0, J[..., :nx], J[..., nx:]
+
+
+def _fd_jac_x(fun, x, eps=EPS):
+    """fun(x) 对 x 的雅可比（不含 u 扰动）：返回 f0 (..., m)，Jx (..., m, nx)。"""
+    nx = x.shape[-1]
+    pert = (np.eye(nx) * eps).reshape((1,) * (x.ndim - 1) + (nx, nx))
+    xs = np.concatenate([x[..., None, :], x[..., None, :] + pert], axis=-2)
+    f = fun(xs)
+    f0 = f[..., 0, :]
+    J = np.swapaxes((f[..., 1:, :] - f0[..., None, :]) / eps, -1, -2)
+    return f0, J
+
+
+def _inv_small(M):
+    """Closed-form inverse for (H, 2, 2) matrices; falls back to np.linalg.inv for nu != 2."""
+    if M.shape[-1] == 2:
+        a, b, c, d = M[:, 0, 0], M[:, 0, 1], M[:, 1, 0], M[:, 1, 1]
+        inv_det = 1.0 / (a * d - b * c)
+        out = np.empty_like(M)
+        out[:, 0, 0] = d * inv_det
+        out[:, 0, 1] = -b * inv_det
+        out[:, 1, 0] = -c * inv_det
+        out[:, 1, 1] = a * inv_det
+        return out
+    return np.linalg.inv(M)
 
 
 class ALiLQR:
@@ -54,6 +84,10 @@ class ALiLQR:
 
     def rollout(self, x0, U):
         """x0 (H, nx)，U (H, N, nu) -> X (H, N+1, nx)。"""
+        if nmpc_fast is not None:
+            X = nmpc_fast.rollout_fast(self, self.p, x0, U)
+            if X is not None:
+                return X
         H, N = U.shape[:2]
         X = np.empty((H, N + 1, x0.shape[-1]))
         X[:, 0] = x0
@@ -63,6 +97,10 @@ class ALiLQR:
 
     def total_cost(self, X, U, lam, mu, lamT, muT):
         """每个方案的总代价（含增广拉格朗日项），以及不含约束项的“原始代价”和最大约束违反量。"""
+        if nmpc_fast is not None:
+            res = nmpc_fast.total_cost_fast(self, self.p, X, U, lam, mu, lamT, muT)
+            if res is not None:
+                return res
         p = self.p
         H, N = U.shape[:2]
         k, h = self._idx(H, N)
@@ -82,63 +120,86 @@ class ALiLQR:
         p = self.p
         H, N, nu = U.shape
         nx = x0.shape[-1]
-        x0 = np.broadcast_to(x0, (H, nx)).copy()
         reg = np.full(H, self.reg0) if reg is None else reg.copy()
+        if nmpc_fast is not None and nx == 9 and nu == 2:
+            fast = nmpc_fast.solve_fast(self, p, x0, U, lam, mu, lamT, muT, reg, EPS)
+            if fast is not None:
+                return fast
+
+        x0 = np.broadcast_to(x0, (H, nx)).copy()
         X = self.rollout(x0, U)
         J, base, viol, c, cT = self.total_cost(X, U, lam, mu, lamT, muT)
         k_idx, h_idx = self._idx(H, N)
         hT = np.arange(H)
+        eye_u = np.eye(nu)
         for _ in range(self.iters):
-            # ---- 线性化（有限差分，全部批量）
+            # ---- 线性化（有限差分，全部批量；仅对起作用的约束算雅可比）
             Xk = X[:, :N]
             _, A, B = _fd_jac(p.dyn, Xk, U)                                         # (H,N,nx,nx), (H,N,nx,nu)
             kk = np.broadcast_to(k_idx[..., None], (H, N, nx + nu + 1))
             hh = np.broadcast_to(h_idx[..., None], (H, N, nx + nu + 1))
             r0, Rx, Ru = _fd_jac(lambda x, u: p.res(x, u, kk, hh), Xk, U)
-            c0, Cx, Cu = _fd_jac(lambda x, u: p.con(x, u, kk, hh), Xk, U)
-            act = (c0 + lam / mu) > 0.0                                             # 起作用的约束
-            sm = np.sqrt(mu) * act
-            ra = sm * (c0 + lam / mu)
-            Cx, Cu = Cx * sm[..., None], Cu * sm[..., None]
-            lx = np.einsum("hkri,hkr->hki", Rx, r0) + np.einsum("hkri,hkr->hki", Cx, ra)
-            lu = np.einsum("hkri,hkr->hki", Ru, r0) + np.einsum("hkri,hkr->hki", Cu, ra)
-            lxx = np.einsum("hkri,hkrj->hkij", Rx, Rx) + np.einsum("hkri,hkrj->hkij", Cx, Cx)
-            luu = np.einsum("hkri,hkrj->hkij", Ru, Ru) + np.einsum("hkri,hkrj->hkij", Cu, Cu)
-            lux = np.einsum("hkri,hkrj->hkij", Ru, Rx) + np.einsum("hkri,hkrj->hkij", Cu, Cx)
-            # 终端
+            lx = np.einsum("hkri,hkr->hki", Rx, r0)
+            lu = np.einsum("hkri,hkr->hki", Ru, r0)
+            lxx = np.einsum("hkri,hkrj->hkij", Rx, Rx)
+            luu = np.einsum("hkri,hkrj->hkij", Ru, Ru)
+            lux = np.einsum("hkri,hkrj->hkij", Ru, Rx)
+
+            act = (c + lam / mu) > 0.0                                              # 起作用的约束
+            act_cols = np.flatnonzero(np.any(act, axis=(0, 1)))
+            if len(act_cols):
+                _, Cx, Cu = _fd_jac(lambda x, u: p.con(x, u, kk, hh)[..., act_cols], Xk, U)
+                sm = np.sqrt(mu[..., act_cols]) * act[..., act_cols]
+                ra = sm * (c[..., act_cols] + lam[..., act_cols] / mu[..., act_cols])
+                Cx = Cx * sm[..., None]
+                Cu = Cu * sm[..., None]
+                lx = lx + np.einsum("hkri,hkr->hki", Cx, ra)
+                lu = lu + np.einsum("hkri,hkr->hki", Cu, ra)
+                lxx = lxx + np.einsum("hkri,hkrj->hkij", Cx, Cx)
+                luu = luu + np.einsum("hkri,hkrj->hkij", Cu, Cu)
+                lux = lux + np.einsum("hkri,hkrj->hkij", Cu, Cx)
+
+            # 终端（仅对状态 x 扰动，跳过无效的 u 扰动与非活跃约束）
             xT = X[:, N]
-            zu = np.zeros((H, 1))
-            hT1 = np.broadcast_to(hT[:, None], (H, nx + 2))
-            rT0, RTx, _ = _fd_jac(lambda x, u: p.res_T(x, hT1), xT, zu)
-            cT0, CTx, _ = _fd_jac(lambda x, u: p.con_T(x, hT1), xT, zu)
-            smT = np.sqrt(muT) * ((cT0 + lamT / muT) > 0.0)
-            raT = smT * (cT0 + lamT / muT)
-            CTx = CTx * smT[..., None]
-            Vx = np.einsum("hri,hr->hi", RTx, rT0) + np.einsum("hri,hr->hi", CTx, raT)
-            Vxx = np.einsum("hri,hrj->hij", RTx, RTx) + np.einsum("hri,hrj->hij", CTx, CTx)
+            hT1 = np.broadcast_to(hT[:, None], (H, nx + 1))
+            rT0, RTx = _fd_jac_x(lambda x: p.res_T(x, hT1), xT)
+            Vx = np.einsum("hri,hr->hi", RTx, rT0)
+            Vxx = np.einsum("hri,hrj->hij", RTx, RTx)
+            actT = (cT + lamT / muT) > 0.0
+            actT_cols = np.flatnonzero(np.any(actT, axis=0))
+            if len(actT_cols):
+                _, CTx = _fd_jac_x(lambda x: p.con_T(x, hT1)[..., actT_cols], xT)
+                smT = np.sqrt(muT[:, actT_cols]) * actT[:, actT_cols]
+                raT = smT * (cT[:, actT_cols] + lamT[:, actT_cols] / muT[:, actT_cols])
+                CTx = CTx * smT[..., None]
+                Vx = Vx + np.einsum("hri,hr->hi", CTx, raT)
+                Vxx = Vxx + np.einsum("hri,hrj->hij", CTx, CTx)
+
             # ---- 反向递推（Riccati）
             Kfb = np.empty((H, N, nu, nx))
             kff = np.empty((H, N, nu))
-            eye_u = np.eye(nu)
             for k in range(N - 1, -1, -1):
                 Ak, Bk = A[:, k], B[:, k]
-                Qx = lx[:, k] + np.einsum("hji,hj->hi", Ak, Vx)
-                Qu = lu[:, k] + np.einsum("hji,hj->hi", Bk, Vx)
+                AkT = np.swapaxes(Ak, 1, 2)
+                BkT = np.swapaxes(Bk, 1, 2)
+                Qx = lx[:, k] + (AkT @ Vx[..., None])[..., 0]
+                Qu = lu[:, k] + (BkT @ Vx[..., None])[..., 0]
                 VA = Vxx @ Ak
                 VB = Vxx @ Bk
-                Qxx = lxx[:, k] + np.swapaxes(Ak, 1, 2) @ VA
-                Quu = luu[:, k] + np.swapaxes(Bk, 1, 2) @ VB + reg[:, None, None] * eye_u
-                Qux = lux[:, k] + np.swapaxes(Bk, 1, 2) @ VA
-                Qinv = np.linalg.inv(Quu)
+                Qxx = lxx[:, k] + AkT @ VA
+                Quu = luu[:, k] + BkT @ VB + reg[:, None, None] * eye_u
+                Qux = lux[:, k] + BkT @ VA
+                Qinv = _inv_small(Quu)
                 K = -Qinv @ Qux
-                kf = -np.einsum("hij,hj->hi", Qinv, Qu)
+                kf = -(Qinv @ Qu[..., None])[..., 0]
                 Kfb[:, k], kff[:, k] = K, kf
-                KT = np.swapaxes(K, 1, 2)
-                Vx = Qx + np.einsum("hij,hj->hi", KT @ Quu, kf) + np.einsum("hij,hj->hi", KT, Qu) \
-                    + np.einsum("hji,hj->hi", Qux, kf)
-                Vxx = Qxx + KT @ Quu @ K + KT @ Qux + np.swapaxes(Qux, 1, 2) @ K
+                # Quu @ K = -Qux, Quu @ kf = -Qu => exact simplification
+                QuxT = np.swapaxes(Qux, 1, 2)
+                Vx = Qx + (QuxT @ kf[..., None])[..., 0]
+                Vxx = Qxx + QuxT @ K
                 Vxx = 0.5 * (Vxx + np.swapaxes(Vxx, 1, 2))
-            # ---- 前向（所有步长一起推演，每个方案取代价下降最多的）
+
+            # ---- 前向（所有步长一起推演，复用 line-search 代价结果，避免重复算第 5 次 total_cost）
             nA = len(ALPHAS)
             Xn = np.empty((nA, H, N + 1, nx))
             Un = np.empty((nA, H, N, nu))
@@ -148,18 +209,20 @@ class ALiLQR:
                 dx = Xn[:, :, k] - X[None, :, k]
                 Un[:, :, k] = U[None, :, k] + al * kff[None, :, k] + np.einsum("hij,ahj->ahi", Kfb[:, k], dx)
                 Xn[:, :, k + 1] = p.dyn(Xn[:, :, k], Un[:, :, k])
-            costs = np.empty((nA, H))
-            for a in range(nA):
-                costs[a] = self.total_cost(Xn[a], Un[a], lam, mu, lamT, muT)[0]
+            results = [self.total_cost(Xn[a], Un[a], lam, mu, lamT, muT) for a in range(nA)]
+            costs = np.array([r[0] for r in results])
             best = np.argmin(costs, axis=0)
             improved = costs[best, hT] < J
             for h in range(H):
                 if improved[h]:
-                    X[h], U[h] = Xn[best[h], h], Un[best[h], h]
+                    ba = int(best[h])
+                    r_best = results[ba]
+                    X[h], U[h] = Xn[ba, h], Un[ba, h]
+                    J[h], base[h], viol[h] = r_best[0][h], r_best[1][h], r_best[2][h]
+                    c[h], cT[h] = r_best[3][h], r_best[4][h]
                     reg[h] = max(self.reg0, reg[h] / 3.0)
                 else:
                     reg[h] = min(1e3, reg[h] * 10.0)
-            J, base, viol, c, cT = self.total_cost(X, U, lam, mu, lamT, muT)
         # ---- 乘子更新（PHR）；没满足的约束加大罚因子
         lam = np.maximum(0.0, lam + mu * c)
         lamT = np.maximum(0.0, lamT + muT * cT)

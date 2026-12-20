@@ -60,8 +60,28 @@ class Path:
             s = np.arange(len(xy)) * DS
         self.xy, self.psi, self.kap = xy, psi, kap
         self.s = s - s0                      # 质心投影点 s = 0
+        self._s0 = float(self.s[0])
+        self._inv_ds = 1.0 / DS
+        self._n_minus_1 = len(self.s) - 1
         self.ey0 = ey0
-        self.epsi0 = _wrap(0.0 - float(np.interp(0.0, self.s, psi)))
+        self.epsi0 = _wrap(0.0 - float(self._interp(0.0, psi)))
+
+    def _interp(self, s, arr):
+        """O(1) uniform-grid linear interpolation (exact match to np.interp on self.s)."""
+        n1 = self._n_minus_1
+        if np.ndim(s) == 0:
+            u = (float(s) - self._s0) * self._inv_ds
+            if u <= 0.0:
+                return float(arr[0])
+            if u >= n1:
+                return float(arr[n1])
+            i = int(u)
+            f = u - i
+            return float(arr[i] + f * (arr[i + 1] - arr[i]))
+        u = np.clip((np.asarray(s, dtype=float) - self._s0) * self._inv_ds, 0.0, float(n1))
+        i = np.minimum(u.astype(np.intp), n1 - 1)
+        f = u - i
+        return arr[i] + f * (arr[i + 1] - arr[i])
 
     @staticmethod
     def _project_xy(xy, s, psi, px, py):
@@ -85,16 +105,16 @@ class Path:
         return s, lat, float(self.psi[i])
 
     def kappa(self, s):
-        return np.interp(s, self.s, self.kap)
+        return self._interp(s, self.kap)
 
     def heading(self, s):
-        return np.interp(s, self.s, self.psi)
+        return self._interp(s, self.psi)
 
     def to_xy(self, s, ey):
         """Frenet (s, ey) → 质心坐标系 (x, y)。"""
-        x = np.interp(s, self.s, self.xy[:, 0])
-        y = np.interp(s, self.s, self.xy[:, 1])
-        ps = np.interp(s, self.s, self.psi)
+        x = self._interp(s, self.xy[:, 0])
+        y = self._interp(s, self.xy[:, 1])
+        ps = self._interp(s, self.psi)
         return x - ey * np.sin(ps), y + ey * np.cos(ps)
 
 
@@ -119,6 +139,21 @@ def _signed_offset(p, line):
     dist = np.hypot(p[0] - a[:, 0] - t * d[:, 0], p[1] - a[:, 1] - t * d[:, 1])
     i = int(np.argmin(dist))
     return float((d[i, 0] * (p[1] - a[i, 1]) - d[i, 1] * (p[0] - a[i, 0])) / math.sqrt(L2[i]))
+
+
+def _signed_offsets(pts, line):
+    """Vectorized _signed_offset for an (M, 2) array of points against a polyline."""
+    a = line[:-1]                                        # (S, 2)
+    d = line[1:] - a                                     # (S, 2)
+    L2 = np.maximum(d[:, 0] ** 2 + d[:, 1] ** 2, 1e-12)  # (S,)
+    dx = pts[:, 0:1] - a[None, :, 0]                     # (M, S)
+    dy = pts[:, 1:2] - a[None, :, 1]                     # (M, S)
+    t = np.clip((dx * d[None, :, 0] + dy * d[None, :, 1]) / L2[None, :], 0.0, 1.0)
+    dist2 = (dx - t * d[None, :, 0]) ** 2 + (dy - t * d[None, :, 1]) ** 2
+    idx = np.argmin(dist2, axis=1)
+    di = d[idx]
+    ai = a[idx]
+    return (di[:, 0] * (pts[:, 1] - ai[:, 1]) - di[:, 1] * (pts[:, 0] - ai[:, 0])) / np.sqrt(L2[idx])
 
 
 class LaneMemory:
@@ -165,7 +200,7 @@ class LaneMemory:
         if kept is not None:
             near = new[(new[:, 0] > -2.0) & (new[:, 0] < min(25.0, kept[-1, 0] - 2.0))]
             if len(near):
-                offs = np.array([_signed_offset(p, kept) for p in near])
+                offs = _signed_offsets(near, kept)
                 if np.max(np.abs(offs)) > JUMP_M:
                     if width and np.all(np.abs(np.abs(offs) - width) < LANE_SHIFT_TOL) and \
                             np.all(np.sign(offs) == np.sign(offs[0])):

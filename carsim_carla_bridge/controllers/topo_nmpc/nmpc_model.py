@@ -60,17 +60,23 @@ class Vehicle:
         cd, sd = np.cos(de), np.sin(de)
         # 动态
         vx_dot = ax + r * vy - Fyf * sd / self.m
-        vx_dot = np.where(vx_dot < 0.0, vx_dot * np.clip(vx / 0.5, 0.0, 1.0), vx_dot)  # 制动只能停住，不会倒车
+        if np.any(vx < 0.5):
+            vx_dot = np.where(vx_dot < 0.0, vx_dot * np.clip(vx / 0.5, 0.0, 1.0), vx_dot)  # 制动只能停住，不会倒车
         vy_dyn = (Fyf * cd + Fyr) / self.m - r * vx
         r_dyn = (self.a * Fyf * cd - self.b * Fyr) / self.I
-        # 运动学（低速）
-        beta = np.arctan(self.b / self.L * np.tan(de))
-        vabs = np.maximum(vx, 0.0)
-        r_k = vabs * np.cos(beta) * np.tan(de) / self.L
-        vy_k = vabs * np.tan(beta)
-        w = np.clip((vx - V_DYN_LO) / (V_DYN_HI - V_DYN_LO), 0.0, 1.0)
-        vy_dot = w * vy_dyn + (1.0 - w) * (vy_k - vy) / TAU_KIN
-        r_dot = w * r_dyn + (1.0 - w) * (r_k - r) / TAU_KIN
+        # 运动学（低速）：vx 全部 >= V_DYN_HI 时 w 恒为 1，直接跳过低速三角函数
+        if np.any(vx < V_DYN_HI):
+            tan_de = sd / cd
+            tan_b = (self.b / self.L) * tan_de
+            cos_b = 1.0 / np.sqrt(1.0 + tan_b * tan_b)
+            vabs = np.maximum(vx, 0.0)
+            r_k = vabs * cos_b * tan_de / self.L
+            vy_k = vabs * tan_b
+            w = np.clip((vx - V_DYN_LO) / (V_DYN_HI - V_DYN_LO), 0.0, 1.0)
+            vy_dot = w * vy_dyn + (1.0 - w) * (vy_k - vy) / TAU_KIN
+            r_dot = w * r_dyn + (1.0 - w) * (r_k - r) / TAU_KIN
+        else:
+            vy_dot, r_dot = vy_dyn, r_dyn
         # Frenet 运动学
         kap = kappa_of_s(s)
         ce, se = np.cos(ep), np.sin(ep)

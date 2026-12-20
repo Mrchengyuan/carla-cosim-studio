@@ -161,6 +161,10 @@ class _Problem:
         self.vscale = np.array([hp["vscale"] for hp in hyps], dtype=float)
         self.nominal = False                    # True：按正常参考车速算代价（选方案时比较用）
         self.vref_s, self.vref_v = vref_s, vref_v
+        if len(vref_s) >= 2 and (len(vref_s) == 2 or np.allclose(np.diff(vref_s), vref_s[1] - vref_s[0], atol=1e-9)):
+            self._vref_uni = (float(vref_s[0]), 1.0 / float(vref_s[1] - vref_s[0]), len(vref_s) - 1)
+        else:
+            self._vref_uni = None
         self.stop_s = stop_s
         L, W = ctl.ego_len, ctl.ego_wid
         self.half_w = W / 2.0
@@ -172,6 +176,7 @@ class _Problem:
         self.rad = math.hypot(W / 2.0, step / 2.0)
         # 障碍物在每个预测时刻的位置（常速外推）：(N+1, M)
         M = MAX_OBS
+        self.n_obs = min(len(obs), M)
         t = np.arange(N_STEPS + 1)[:, None] * DT_MPC
         self.os = np.full((N_STEPS + 1, M), 1e4)
         self.od = np.zeros((N_STEPS + 1, M))
@@ -212,11 +217,40 @@ class _Problem:
         self.w_ey = np.where(np.abs(self.targets)[:, None] > 0.1, ramp[None, :] * W_EY_LC, W_EY)   # (H, N)
         self.kap = path.kappa
 
+    def _c_params(self):
+        if not (hasattr(self.path, "s") and hasattr(self.path, "kap")):
+            return None
+        return {
+            "path_s": self.path.s, "path_kap": self.path.kap,
+            "dt_mpc": DT_MPC, "clear_smooth": CLEARANCE_SMOOTH,
+            "ax_max": AX_MAX, "ax_min": AX_MIN,
+            "delta_max": DELTA_MAX, "delta_rate_max": DELTA_RATE_MAX,
+            "g_lim": MU * self.veh.g * FRICTION_USE,
+            "lane_margin": LANE_MARGIN, "stop_margin": STOP_MARGIN,
+            "w_epsi": W_EPSI, "w_v": W_V, "w_ay": W_AY,
+            "w_ax": W_AX, "w_jerk": W_JERK, "w_drate": W_DRATE, "w_delta": W_DELTA,
+            "w_ey_t": W_EY_T, "w_epsi_t": W_EPSI_T, "w_v_t": W_V_T,
+        }
+
     def dyn(self, x, u):
         return self.veh.step(x, u, DT_MPC, self.kap)
 
     def vref(self, s):
-        return np.interp(s, self.vref_s, self.vref_v)
+        if self._vref_uni is None:
+            return np.interp(s, self.vref_s, self.vref_v)
+        s0, inv_ds, n1 = self._vref_uni
+        if np.ndim(s) == 0:
+            u = (float(s) - s0) * inv_ds
+            if u <= 0.0:
+                return float(self.vref_v[0])
+            if u >= n1:
+                return float(self.vref_v[n1])
+            i = int(u)
+            return float(self.vref_v[i] + (u - i) * (self.vref_v[i + 1] - self.vref_v[i]))
+        u = np.clip((np.asarray(s, dtype=float) - s0) * inv_ds, 0.0, float(n1))
+        i = np.minimum(u.astype(np.intp), n1 - 1)
+        f = u - i
+        return self.vref_v[i] + f * (self.vref_v[i + 1] - self.vref_v[i])
 
     def res(self, x, u, k, h):
         ey_t = self.targets[h]
@@ -241,46 +275,74 @@ class _Problem:
             W_EPSI_T * 0.5 * x[..., R],
         ], axis=-1)
 
+    def nominal_base(self, X, U):
+        """Nominal residual-only cost (no constraint evaluation) for hypothesis comparison."""
+        H, N = U.shape[:2]
+        k = np.broadcast_to(np.arange(N)[None, :], (H, N))
+        h = np.broadcast_to(np.arange(H)[:, None], (H, N))
+        prev = self.nominal
+        self.nominal = True
+        try:
+            r = self.res(X[:, :N], U, k, h)
+            rT = self.res_T(X[:, N], np.arange(H))
+        finally:
+            self.nominal = prev
+        return 0.5 * (np.sum(r ** 2, axis=(1, 2)) + np.sum(rT ** 2, axis=1))
+
     def _state_con(self, x, k, h):
         g = MU * self.veh.g * FRICTION_USE
         ay = x[..., VX] * x[..., R]
-        cs = [((x[..., AX] / g) ** 2 + (ay / g) ** 2) - 1.0,
-              (x[..., EY] + self.half_w - (self.left_b[h, k] - LANE_MARGIN)),
-              ((self.right_b[h, k] + LANE_MARGIN) - (x[..., EY] - self.half_w)),
-              -x[..., VX] / 5.0]
-        ce, se = np.cos(x[..., EPSI]), np.sin(x[..., EPSI])
-        os_k, od_k = self.os[k], self.od[k]                                 # (..., M)
-        for l in self.circ:
-            sc = (x[..., S] + l * ce)[..., None]
-            dc = (x[..., EY] + l * se)[..., None]
-            cs.append(1.0 - ((sc - os_k) / self.oA) ** 2 - ((dc - od_k) / self.oB) ** 2)
-        # A rectangle separating-axis envelope complements the collision ellipses.
-        # Both smooth_abs and smooth_max are LOWER bounds on their exact values,
-        # so the constraint conservatively bounds rectangle separation at the
-        # predicted poses; VIOL_TOL still applies to its residual in metres.
-        eps = CLEARANCE_SMOOTH
-        half_s = self.front * np.abs(ce) + self.half_w * np.abs(se)
-        half_d = self.front * np.abs(se) + self.half_w * np.abs(ce)
-        sep_s = np.sqrt((x[..., S][..., None] - os_k) ** 2 + eps ** 2) - eps - half_s[..., None] - self.ohs
-        sep_d = np.sqrt((x[..., EY][..., None] - od_k) ** 2 + eps ** 2) - eps - half_d[..., None] - self.ohd
-        gap_lower = 0.5 * (sep_s + sep_d + np.sqrt((sep_s - sep_d) ** 2 + eps ** 2) - eps)
-        # Vehicle spacing supplements the existing obstacle ellipses; static
-        # objects retain their original geometry and smaller lateral margin.
-        cs.append(np.where(self.clearance > 0.0, self.clearance - gap_lower, -1.0))
-        # 跟车 / 后方来车的纵向距离，按横向重叠程度（平滑的 0~1）加权
-        dd = np.sqrt((x[..., EY][..., None] - od_k) ** 2 + 0.01)
-        w = 1.0 / (1.0 + np.exp(np.clip((dd - self.olat) / 0.1, -50.0, 50.0)))
-        s_e = x[..., S][..., None]
-        need_f = self.gfix + self.gtime * np.maximum(x[..., VX], 0.0)[..., None]
-        c_ahead = (s_e + self.front + need_f) - (os_k - self.ohs)
-        c_rear = (os_k + self.ohs + self.gfix) - (s_e - self.rear)
-        cs.append(np.where(self.ahead > 0.5, c_ahead, c_rear) / 10.0 * w)
-        if self.stop_s is not None:
-            cs.append((x[..., S] + self.front - (self.stop_s - STOP_MARGIN))[..., None] / 2.0)
-        out = []
-        for c in cs:
-            out.append(c if c.ndim == x.ndim else c[..., None])
-        return np.concatenate(out, axis=-1)
+        M = MAX_OBS
+        n_obs = self.n_obs
+        n_circ = len(self.circ)
+        has_stop = self.stop_s is not None
+        out = np.empty(x.shape[:-1] + (4 + (n_circ + 2) * M + (1 if has_stop else 0),), dtype=float)
+        out[..., 0] = ((x[..., AX] / g) ** 2 + (ay / g) ** 2) - 1.0
+        out[..., 1] = x[..., EY] + self.half_w - (self.left_b[h, k] - LANE_MARGIN)
+        out[..., 2] = (self.right_b[h, k] + LANE_MARGIN) - (x[..., EY] - self.half_w)
+        out[..., 3] = -x[..., VX] / 5.0
+
+        base_e = 4
+        base_c = base_e + n_circ * M
+        base_f = base_c + M
+        if n_obs > 0:
+            ce, se = np.cos(x[..., EPSI]), np.sin(x[..., EPSI])
+            os_k = self.os[k, :n_obs]
+            od_k = self.od[k, :n_obs]
+            oA = self.oA[:n_obs]
+            oB = self.oB[:n_obs]
+            for ci, l in enumerate(self.circ):
+                sc = (x[..., S] + l * ce)[..., None]
+                dc = (x[..., EY] + l * se)[..., None]
+                s0 = base_e + ci * M
+                out[..., s0:s0 + n_obs] = 1.0 - ((sc - os_k) / oA) ** 2 - ((dc - od_k) / oB) ** 2
+                if n_obs < M:
+                    out[..., s0 + n_obs:s0 + M] = -1e8
+            eps = CLEARANCE_SMOOTH
+            half_s = self.front * np.abs(ce) + self.half_w * np.abs(se)
+            half_d = self.front * np.abs(se) + self.half_w * np.abs(ce)
+            sep_s = np.sqrt((x[..., S][..., None] - os_k) ** 2 + eps ** 2) - eps - half_s[..., None] - self.ohs[:n_obs]
+            sep_d = np.sqrt((x[..., EY][..., None] - od_k) ** 2 + eps ** 2) - eps - half_d[..., None] - self.ohd[:n_obs]
+            gap_lower = 0.5 * (sep_s + sep_d + np.sqrt((sep_s - sep_d) ** 2 + eps ** 2) - eps)
+            clr = self.clearance[:n_obs]
+            out[..., base_c:base_c + n_obs] = np.where(clr > 0.0, clr - gap_lower, -1.0)
+            dd = np.sqrt((x[..., EY][..., None] - od_k) ** 2 + 0.01)
+            w = 1.0 / (1.0 + np.exp(np.clip((dd - self.olat[:n_obs]) / 0.1, -50.0, 50.0)))
+            s_e = x[..., S][..., None]
+            need_f = self.gfix[:n_obs] + self.gtime[:n_obs] * np.maximum(x[..., VX], 0.0)[..., None]
+            c_ahead = (s_e + self.front + need_f) - (os_k - self.ohs[:n_obs])
+            c_rear = (os_k + self.ohs[:n_obs] + self.gfix[:n_obs]) - (s_e - self.rear)
+            out[..., base_f:base_f + n_obs] = np.where(self.ahead[:n_obs] > 0.5, c_ahead, c_rear) / 10.0 * w
+            if n_obs < M:
+                out[..., base_c + n_obs:base_c + M] = -1.0
+                out[..., base_f + n_obs:base_f + M] = -1.0
+        else:
+            out[..., base_e:base_c] = -1e8
+            out[..., base_c:base_f + M] = -1.0
+
+        if has_stop:
+            out[..., base_f + M] = (x[..., S] + self.front - (self.stop_s - STOP_MARGIN)) / 2.0
+        return out
 
     def con(self, x, u, k, h):
         ui = np.stack([(u[..., 0] - AX_MAX) / 2.0, (AX_MIN - u[..., 0]) / 2.0,
@@ -490,14 +552,10 @@ class Controller:
         if el <= 0:
             return arr.copy()
         n = arr.shape[0]
-        tq = np.arange(n) * DT_MPC + el
-        tg = np.arange(n) * DT_MPC
-        out = np.empty_like(arr)
-        flat = arr.reshape(n, -1)
-        of = out.reshape(n, -1)
-        for j in range(flat.shape[1]):
-            of[:, j] = np.interp(tq, tg, flat[:, j])
-        return out
+        u = np.clip(np.arange(n, dtype=float) + el / DT_MPC, 0.0, float(n - 1))
+        i0 = np.minimum(u.astype(np.intp), n - 2)
+        f = (u - i0).reshape((n,) + (1,) * (arr.ndim - 1))
+        return arr[i0] + f * (arr[i0 + 1] - arr[i0])
 
     def _recovery_settled(self, x0, width):
         """Measured stability after aborting, including a safe stopped pose.
@@ -682,21 +740,22 @@ class Controller:
         sol = self.solver.solve(x0, U, lam, mu, lamT, muT, reg)
         prob.nominal = False
         self._assess_plan(x0, sol)
-        self._assess_plan(x0, seed)
         # AL cost descent need not preserve feasibility. Retain the previous
         # same-topology solution only after rechecking it with today's state,
         # obstacle positions and lane boundaries; never reuse an old X.
-        use_seed = seed_available & (sol["bad_e"] > 0.0) & (seed["bad_e"] == 0.0)
-        for name in ("U", "X", "lam", "mu", "lamT", "muT", "reg",
-                     "cost", "base", "viol", "bad_e", "bad_l", "valid"):
-            sol[name][use_seed] = seed[name][use_seed]
+        need_seed = seed_available & (sol["bad_e"] > 0.0)
+        if np.any(need_seed):
+            self._assess_plan(x0, seed)
+            use_seed = need_seed & (seed["bad_e"] == 0.0)
+            for name in ("U", "X", "lam", "mu", "lamT", "muT", "reg",
+                         "cost", "base", "viol", "bad_e", "bad_l", "valid"):
+                sol[name][use_seed] = seed[name][use_seed]
+        else:
+            use_seed = np.zeros(H, dtype=bool)
         spent = time.perf_counter() - t0
 
         # Compare the final, executable trajectories at the normal speed target.
-        prob.nominal = True
-        _, nominal, _, _, _ = self.solver.total_cost(
-            sol["X"], sol["U"], sol["lam"], sol["mu"], sol["lamT"], sol["muT"])
-        prob.nominal = False
+        nominal = prob.nominal_base(sol["X"], sol["U"])
         bad_e, bad_l = sol["bad_e"], sol["bad_l"]
         rank = np.where(sol["valid"], nominal + 1e6 * bad_e + LATE_PENALTY * bad_l, np.inf)
         # 热启动留给下一周期。同一条走廊（本车道 / 让行）的方案互相借鉴：

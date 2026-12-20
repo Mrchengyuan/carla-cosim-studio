@@ -83,8 +83,9 @@ class LaneReference:
         if len(heading) >= 2:
             kappa_v = np.diff(heading) / np.maximum(np.diff(s_mid), 1e-6)
             s_v = s_pts[1:-1]
-            kappa = np.array([np.mean(kappa_v[np.abs(s_v - s) <= 2.0 + 1e-9]) if np.any(np.abs(s_v - s) <= 2.0 + 1e-9)
-                              else np.interp(s, s_v, kappa_v) for s in s_ref])
+            mask = np.abs(s_v[None, :] - s_ref[:, None]) <= 2.0 + 1e-9
+            cnt = mask.sum(axis=1)
+            kappa = np.where(cnt > 0, (mask @ kappa_v) / np.maximum(cnt, 1), np.interp(s_ref, s_v, kappa_v))
         else:
             kappa = np.zeros_like(s_ref)
         speed = np.full_like(s_ref, self.v_ref)

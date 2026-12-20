@@ -243,12 +243,13 @@ class Controller:
 
     def _lines(self, state):
         """这一次的候选轨迹、加权平均轨迹和参考轨迹，画线格式（自车坐标，m）。"""
-        xy = np.stack(self.rec.xy, axis=1)                    # (K, T, 2)
+        xy_raw = np.stack(self.rec.xy, axis=1)                # (K, T, 2)
         w = np.asarray(self.ctrl.last_weights, dtype=float)
-        start = np.repeat(state[None, None, :2], xy.shape[0], axis=0)
-        xy = np.concatenate([start, xy], axis=1)[:, ::DRAW_EVERY]
+        start = np.repeat(state[None, None, :2], xy_raw.shape[0], axis=0)
+        full = np.concatenate([start, xy_raw], axis=1)
+        xy = full[:, ::DRAW_EVERY]
         if (self.cfg.T % DRAW_EVERY) != 0:
-            xy = np.concatenate([xy, np.concatenate([start, np.stack(self.rec.xy, axis=1)], axis=1)[:, -1:]], axis=1)
+            xy = np.concatenate([xy, full[:, -1:]], axis=1)
         n = min(DRAW_CANDIDATES, len(w))
         order = np.argsort(-w)
         top = order[: n // 2][::-1]                         # 权重从低到高：最高的最后画（在上层）

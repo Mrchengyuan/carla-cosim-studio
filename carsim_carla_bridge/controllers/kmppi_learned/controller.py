@@ -35,7 +35,7 @@ import numpy as np
 import torch
 
 from dream_config import KMPPIConfig
-from fast_rollout import GraphRollout
+from fast_rollout import CPURollout, GraphRollout, accelerate_kmppi
 from kmppi_controller import ReferenceBox, build_kmppi
 from lane_reference_wm import LaneReference
 from world_model import LearnedDynamics, WorldModel
@@ -50,6 +50,8 @@ KAPPA_MAX = 0.04     # 1/m，参考 vy 的稳态表覆盖的最大曲率（转�
 PRINT_EVERY = 5.0    # s，每隔多久在“输出”页打印一行状态
 DRAW_CANDIDATES = 64  # 每次画多少条候选轨迹（0 = 不画）
 DRAW_EVERY = 3       # 每隔几步取一个点（T = 33 步 → 12 个点）
+
+_VY_TABLE_CACHE = {}
 
 
 def _color(u):
@@ -74,9 +76,16 @@ class Controller:
         self.wm = wm = WorldModel.load(path, device=device)
         if not np.isclose(wm.dt, cfg.dt):
             raise ValueError("世界模型的 dt = %g s，和控制周期 %g s 不一致" % (wm.dt, cfg.dt))
-        # 参考 vy：世界模型的稳态表（run_kmppi.py 的 build_reference）
-        kap = np.linspace(-KAPPA_MAX, KAPPA_MAX, 41)
-        _, vy_ss, _ = wm.steady_state_vy_table(kap, cfg.ref_speed, cfg.delta_max, cfg.ax_max)
+        # 参考 vy：世界模型的稳态表（run_kmppi.py 的 build_reference，按模型文件和参数缓存）
+        vkey = (os.path.abspath(path), os.path.getmtime(path), float(cfg.ref_speed),
+                float(cfg.delta_max), float(cfg.ax_max), float(KAPPA_MAX))
+        cached = _VY_TABLE_CACHE.get(vkey)
+        if cached is not None:
+            kap, vy_ss = cached
+        else:
+            kap = np.linspace(-KAPPA_MAX, KAPPA_MAX, 41)
+            _, vy_ss, _ = wm.steady_state_vy_table(kap, cfg.ref_speed, cfg.delta_max, cfg.ax_max)
+            _VY_TABLE_CACHE[vkey] = (kap, vy_ss)
         self.ref = LaneReference(cfg, kap, vy_ss)
         self.dyn = LearnedDynamics(wm, cfg.K)
         self.ref_box = ReferenceBox(cfg.T)
@@ -84,16 +93,22 @@ class Controller:
         self.ctrl = build_kmppi(cfg, self.dyn.step, self.ref_box, np.random.default_rng(cfg.rng_seed))
         self._last = None
         self.graph = None
+        self._cpu_rollout = None
         if wm.device.type == "cuda" and USE_CUDA_GRAPH:
             self.graph = GraphRollout(self.dyn, self.ctrl, self.ref_box, cfg)
             self.ctrl._rollout_cost = self.graph
         else:
-            orig = self.ctrl._rollout_cost
+            accelerate_kmppi(self.ctrl)
+            try:
+                self._cpu_rollout = CPURollout(self.dyn, self.ctrl, self.ref_box, cfg)
+                self.ctrl._rollout_cost = self._cpu_rollout
+            except ValueError:
+                orig = self.ctrl._rollout_cost
 
-            def spy(seq):   # 记下最后一轮的候选动作序列和起点（画线用）；代价照旧由原函数算
-                self._last = (seq, self.ctrl.current_state.copy(), self.ctrl.applied_action.copy())
-                return orig(seq)
-            self.ctrl._rollout_cost = spy
+                def spy(seq):   # 记下最后一轮的候选动作序列和起点（画线用）；代价照旧由原函数算
+                    self._last = (seq, self.ctrl.current_state.copy(), self.ctrl.applied_action.copy())
+                    return orig(seq)
+                self.ctrl._rollout_cost = spy
         self.device = "%s（%s%s）" % ("GPU" if wm.device.type == "cuda" else "CPU", wm.device,
                                      "，CUDA graph" if self.graph is not None else "")
         print("KMPPI（学习世界模型）：%s，H = %d、隐层 %d × %d，K = %d 条候选、T = %d 步，推演在 %s 上" % (
@@ -163,13 +178,17 @@ class Controller:
             self.dyn.set_history(hist)
         for i in range(self.cfg.num_refinement_steps):
             last = i == self.cfg.num_refinement_steps - 1
+            if self._cpu_rollout is not None:
+                self._cpu_rollout.record_xy = last and DRAW_CANDIDATES > 0
             act = self.ctrl.command(state, shift_horizon=(i == 0), commit_action=last)
+        if self._cpu_rollout is not None:
+            self._cpu_rollout.record_xy = False
         self.recent.append([*state[3:6], float(act[0]), float(act[1])])
         spent = time.perf_counter() - t0
         self.debug = {"ESS": self.ctrl.last_effective_sample_size, "温度": self.ctrl.last_temperature,
                       "最小代价": self.ctrl.last_min_cost, "加权平均代价": self.ctrl.last_mean_cost,
                       "ax (m/s²)": float(act[0]), "前轮转角 (rad)": float(act[1]), "计算耗时 (ms)": spent * 1000}
-        if DRAW_CANDIDATES > 0 and (self.graph is not None or self._last is not None):
+        if DRAW_CANDIDATES > 0 and (self.graph is not None or self._cpu_rollout is not None or self._last is not None):
             self.draw = self._lines(state)
         self.action = [float(act[0]), float(act[1])]
 
@@ -189,10 +208,14 @@ class Controller:
         return list(self.action)
 
     def _replay(self):
-        """最后一轮 K 条候选每步的位置 (K, T, 2)。CUDA graph 版推演时已经留下；否则把最后一轮的候选动作序列
+        """最后一轮 K 条候选每步的位置 (K, T, 2)。CUDA graph / 快速 CPU 版推演时已经留下；否则把最后一轮的候选动作序列
         在世界模型里再推一遍——和 LearnedDynamics.rollout_cost_torch 的推演同一个循环（提升 + 一步预测），只是把位置留下来。"""
         if self.graph is not None:
             return self.graph.positions()
+        if self._cpu_rollout is not None:
+            pos = self._cpu_rollout.positions()
+            if pos is not None:
+                return pos
         seq, s0, a0 = self._last
         dyn, cfg = self.dyn, self.cfg
         dev = dyn.device

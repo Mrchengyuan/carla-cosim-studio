@@ -49,6 +49,9 @@ class KMPPIController:
         self.rng = rng if rng is not None else np.random.default_rng()
         self.reuse_antithetic_samples = bool(params["reuse_antithetic_samples"])
         self.standard_normal_bank = self._antithetic_normal(self.K, self.P)
+        self._cached_noise_src = None
+        self._cached_noise = None
+        self._inv_var_diag = (1.0 / (self.sigma_sqrt_diag ** 2)) if self.is_diagonal_sigma else None
 
         self.optimizer_min = np.asarray(params["u_min"], dtype=float).reshape(self.nu)
         self.optimizer_max = np.asarray(params["u_max"], dtype=float).reshape(self.nu)
@@ -100,7 +103,7 @@ class KMPPIController:
         self.current_state = state
         total_cost, support_noise = self._compute_total_cost_batch()
         weights = self._compute_weights(total_cost)
-        weighted_noise = np.einsum("k,kpu->pu", weights, support_noise)
+        weighted_noise = (weights @ support_noise.reshape(self.K, -1)).reshape(self.P, self.nu)
         self.support_values = self.support_values + weighted_noise
         self.nominal_sequence = self.interpolation_matrix @ self.support_values
         u0 = np.clip(self.nominal_sequence[0], self.optimizer_min, self.optimizer_max)
@@ -135,11 +138,20 @@ class KMPPIController:
         self.nominal_sequence = self.interpolation_matrix @ self.support_values
 
     def _sample_noise(self) -> np.ndarray:
-        z = self.standard_normal_bank if self.reuse_antithetic_samples else self._antithetic_normal(self.K, self.P)
+        if self.reuse_antithetic_samples:
+            if self._cached_noise is not None and self._cached_noise_src is self.standard_normal_bank:
+                return self._cached_noise
+            z = self.standard_normal_bank
+        else:
+            z = self._antithetic_normal(self.K, self.P)
         if self.is_diagonal_sigma:
-            return z * self.sigma_sqrt_diag.reshape(1, 1, -1) + self.noise_mu.reshape(1, 1, -1)
-        flat = z.reshape(-1, self.nu) @ self.chol_factor.T + self.noise_mu
-        return flat.reshape(self.K, self.P, self.nu)
+            out = z * self.sigma_sqrt_diag.reshape(1, 1, -1) + self.noise_mu.reshape(1, 1, -1)
+        else:
+            out = (z.reshape(-1, self.nu) @ self.chol_factor.T + self.noise_mu).reshape(self.K, self.P, self.nu)
+        if self.reuse_antithetic_samples:
+            self._cached_noise_src = self.standard_normal_bank
+            self._cached_noise = out
+        return out
 
     def _bound_optimizer(self, values: np.ndarray) -> np.ndarray:
         return np.clip(values, self.optimizer_min, self.optimizer_max)
@@ -149,15 +161,17 @@ class KMPPIController:
         center = self.support_values.reshape(1, self.P, self.nu)
         perturbed_support = self._bound_optimizer(center + raw)
         support_noise = perturbed_support - center
-        perturbed_sequence = np.einsum("tp,kpu->ktu", self.interpolation_matrix, perturbed_support)
-        perturbed_sequence = self._bound_optimizer(perturbed_sequence)  # (K,T,nu)
+        # Single 2D BLAS DGEMM instead of K batched tiny matmuls:
+        # (K, P, nu) -> (K, nu, P) @ (P, T) -> (K, nu, T) -> (K, T, nu)
+        interp = (perturbed_support.swapaxes(1, 2).reshape(-1, self.P) @ self.interpolation_matrix.T).reshape(
+            self.K, self.nu, self.T).swapaxes(1, 2)
+        perturbed_sequence = self._bound_optimizer(interp)              # (K,T,nu)
         sequence_noise = perturbed_sequence - self.nominal_sequence.reshape(1, self.T, self.nu)
         return perturbed_sequence, support_noise, sequence_noise
 
     def _compute_noise_correction(self, sequence_noise: np.ndarray) -> np.ndarray:
         if self.is_diagonal_sigma:
-            inv_var = 1.0 / (self.sigma_sqrt_diag ** 2)
-            return self.lambda_ * sequence_noise * inv_var.reshape(1, 1, -1)
+            return self.lambda_ * sequence_noise * self._inv_var_diag.reshape(1, 1, -1)
         flat = sequence_noise.reshape(-1, self.nu) @ self.noise_sigma_inv
         return self.lambda_ * flat.reshape(self.K, self.T, self.nu)
 
@@ -179,9 +193,21 @@ class KMPPIController:
         return cost
 
     def _compute_total_cost_batch(self):
-        perturbed_sequence, support_noise, sequence_noise = self._sample_perturbed_sequences()
-        correction = self._compute_noise_correction(sequence_noise)
-        correction_cost = np.einsum("tu,ktu->k", self.nominal_sequence, correction)
+        fast = getattr(self._rollout_cost, "compute_total_cost_batch", None)
+        if fast is not None:
+            return fast()
+        raw = self._sample_noise()                                     # (K,P,nu)
+        center = self.support_values.reshape(1, self.P, self.nu)
+        perturbed_support = self._bound_optimizer(center + raw)
+        support_noise = perturbed_support - center
+        interp = (perturbed_support.swapaxes(1, 2).reshape(-1, self.P) @ self.interpolation_matrix.T).reshape(
+            self.K, self.nu, self.T).swapaxes(1, 2)
+        perturbed_sequence = np.ascontiguousarray(self._bound_optimizer(interp))
+        if self.is_diagonal_sigma:
+            nom_w = (self.lambda_ * self.nominal_sequence * self._inv_var_diag.reshape(1, -1)).ravel()
+        else:
+            nom_w = (self.lambda_ * (self.nominal_sequence @ self.noise_sigma_inv)).ravel()
+        correction_cost = perturbed_sequence.reshape(self.K, -1) @ nom_w - float(self.nominal_sequence.ravel() @ nom_w)
         rollout = self._rollout_cost(perturbed_sequence)
         return rollout + correction_cost, support_noise
 
@@ -205,6 +231,8 @@ class KMPPIController:
                     lower = cand
                 else:
                     upper = cand
+                if upper - lower <= 1e-13 * upper:
+                    break
             temperature = upper
             weights, ess = weights_at(temperature)
         self.last_temperature = temperature
@@ -237,6 +265,11 @@ def build_kmppi(cfg, model_step_fn, reference_box, rng) -> KMPPIController:
 
     ctrl = KMPPIController(model_step_fn, params, rng=rng)
     ctrl.set_cost_fn_t(time_cost)
+    try:
+        import kmppi_cpu
+        kmppi_cpu.attach_if_supported(ctrl, model_step_fn, cfg, reference_box)
+    except Exception:
+        pass
     return ctrl
 
 

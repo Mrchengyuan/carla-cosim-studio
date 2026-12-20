@@ -30,7 +30,33 @@ std::vector<std::string> SplitList(const std::string& s) {
 }
 }  // namespace
 
-std::vector<json> App::BatchPlan() {
+const std::vector<json>& App::BatchPlan() {
+  const int def_spawn = cfg_.contains("carla") ? cfg_["carla"].value("spawn_index", 0) : 0;
+  const std::string path = cfg_["run"]["controller"].value("path", std::string());
+  const json base_params = cfg_["run"].value("params", json::object()).value(path, json::object());
+
+  std::string key;
+  key.reserve(128);
+  for (int i = 0; i < 9; ++i) key.push_back(batch_scn_[i] ? '1' : '0');
+  key += '|';
+  key += batch_spawns_;
+  key += '|';
+  key += std::to_string(def_spawn);
+  key += '|';
+  key += batch_param_;
+  key += '|';
+  key += batch_values_;
+  key += '|';
+  key += std::to_string(batch_duration_);
+  key += '|';
+  key += path;
+  key += '|';
+  key += std::to_string(algo_params_ver_);
+  key += '|';
+  key += base_params.dump();
+  if (key == batch_plan_key_) return batch_plan_cache_;
+  batch_plan_key_ = std::move(key);
+
   std::vector<std::pair<std::string, json>> scenes;
   if (batch_scn_[0]) scenes.push_back({"不开封道", {{"enabled", false}, {"closures", json::array()}, {"actors", json::array()}}});
   const auto& presets = TestScenePresets();
@@ -47,7 +73,7 @@ std::vector<json> App::BatchPlan() {
     const long v = std::strtol(t.c_str(), &end, 10);
     if (end && *end == '\0' && v >= 0) spawns.push_back(static_cast<int>(v));
   }
-  if (spawns.empty()) spawns.push_back(cfg_.contains("carla") ? cfg_["carla"].value("spawn_index", 0) : 0);
+  if (spawns.empty()) spawns.push_back(def_spawn);
   // Values of one algorithm constant (算法参数), as the file's type.
   std::vector<json> values;
   std::string type;
@@ -63,9 +89,7 @@ std::vector<json> App::BatchPlan() {
         if (end && *end == '\0') values.push_back(type == "int" ? json(static_cast<int>(std::lround(v))) : json(v));
       }
     }
-  const std::string path = cfg_["run"]["controller"].value("path", std::string());
-  const json base_params = cfg_["run"].value("params", json::object()).value(path, json::object());
-  std::vector<json> items;
+  batch_plan_cache_.clear();
   for (const auto& [scene_name, scenario] : scenes)
     for (int sp : spawns) {
       const size_t n_v = values.empty() ? 1 : values.size();
@@ -78,10 +102,10 @@ std::vector<json> App::BatchPlan() {
           over["run"]["params"][path] = prm;
           label += " · " + batch_param_ + " = " + values[k].dump();
         }
-        items.push_back({{"label", label}, {"over", over}});
+        batch_plan_cache_.push_back({{"label", label}, {"over", over}});
       }
     }
-  return items;
+  return batch_plan_cache_;
 }
 
 void App::BatchTick() {
@@ -221,7 +245,7 @@ void App::DrawCriteria() {
 void App::DrawPanelBatch() {
   const ui::Palette& p = ui::Colors();
   const float fs = ImGui::GetFontSize();
-  const std::vector<json> plan = BatchPlan();
+  const std::vector<json>& plan = BatchPlan();
   ui::BeginCard(ICON_FA_LIST_CHECK, "测试项");
   ImGui::BeginDisabled(batch_running_);
   ui::SectionCaption("场景（“测试场景”页的预设：施工封道、动态目标）");
@@ -282,7 +306,7 @@ void App::DrawPanelBatch() {
       batch_i_ = -1;
       batch_stop_ = batch_wait_ = false;
       std::string base = cfg_["run"].value("log_path", std::string("runs"));
-      if (base.empty() || base.size() > 4 && base.substr(base.size() - 4) == ".csv") base = "runs";
+      if (base.empty() || (base.size() > 4 && base.substr(base.size() - 4) == ".csv")) base = "runs";
       const std::time_t now = std::time(nullptr);
       char ts[32];
       std::strftime(ts, sizeof(ts), "%Y%m%d_%H%M%S", std::localtime(&now));
@@ -368,7 +392,8 @@ void App::DrawPanelBatch() {
   if (batch_report_.contains("md")) {
     ImGui::TextColored(p.text_dim, "通过 %d / %d 项（按上面的“通过标准”；未通过的原因在“说明”里）", batch_report_.value("passed", 0),
                        batch_report_.value("total", 0));
-    ui::DimWrapped(("报告：" + batch_report_.value("md", std::string()) + "（同一个文件夹里还有 report.csv）").c_str());
+    const std::string rep_note = "报告：" + batch_report_.value("md", std::string()) + "（同一个文件夹里还有 report.csv）";
+    ui::DimWrapped("%s", rep_note.c_str());
     ui::RecordTarget("batch:report");
     if (ui::Button(ICON_FA_CODE_COMPARE, "在“运行对比”页打开这批运行")) {
       runs_path_ = batch_report_.value("dir", batch_dir_);

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <string>
@@ -144,6 +145,7 @@ class Launcher {
   int log_filter_ = -1;  // -1 all, else a Src
   bool log_follow_ = true;
   size_t log_seen_ = 0;
+  FILE* log_fp_ = nullptr;
 
   // modals
   bool ask_quit_ = false, ask_stop_ = false;

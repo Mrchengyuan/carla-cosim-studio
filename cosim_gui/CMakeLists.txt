@@ -43,10 +43,16 @@ add_executable(carla_cosim_studio
   src/main.cpp
   src/ui_fonts.cpp
   src/app.cpp
+  src/tour.cpp
   src/config_file.cpp
   src/ui_kit.cpp
   src/ui_layout.cpp
+  src/ui_viewport.cpp
+  src/ui_bottom_tabs.cpp
   src/panels.cpp
+  src/panel_world.cpp
+  src/panel_scenario.cpp
+  src/panel_cosim.cpp
   src/rig_editor.cpp
   src/dataset_browser.cpp
   src/runs_compare.cpp
@@ -82,6 +88,9 @@ endif()
 add_executable(carla_cosim_launcher
   src/launcher_main.cpp
   src/launcher.cpp
+  src/launcher_env.cpp
+  src/launcher_ui.cpp
+  src/launcher_tour.cpp
   src/child_process.cpp
   src/ui_fonts.cpp
   src/ui_kit.cpp

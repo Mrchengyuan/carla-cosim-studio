@@ -110,6 +110,7 @@ int main(int argc_raw, char** argv_raw) {
   auto app_ptr = std::make_unique<App>();
   App& app = *app_ptr;
   app.Init(argc, argv);
+  app.SetWakeCallback([] { glfwPostEmptyEvent(); });
   ApplyAllThemes(app.DarkTheme(), scale);
   ui::LoadFonts(scale, app.FontPathOverride());
 
@@ -118,10 +119,22 @@ int main(int argc_raw, char** argv_raw) {
 
   std::string shown_title = "CARLA CoSim Studio";
   while (!app.WantsQuit() && !g_quit_signal) {
-    // Minimised: swapping does not wait for a hidden window on many drivers, and
-    // the loop would spin a core CarSim or CARLA need; still take in the
-    // backend's messages about 60 times a second.
-    if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) glfwWaitEventsTimeout(0.016);
+    // Minimised: skip ImGui and OpenGL rendering completely (no GPU work),
+    // waking immediately on backend traffic or window restore.
+    if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
+      glfwWaitEventsTimeout(0.05);
+      if (glfwWindowShouldClose(window)) {
+        glfwSetWindowShouldClose(window, GLFW_FALSE);
+        app.AskQuit();
+        glfwRestoreWindow(window);
+      }
+      app.TickMinimized();
+      const std::string title = app.WindowTitle();
+      if (title != shown_title) glfwSetWindowTitle(window, (shown_title = title).c_str());
+      continue;
+    }
+    // Event-driven when idle (wakes at once on user input or backend packets).
+    if (app.IsIdle()) glfwWaitEventsTimeout(0.1);
     else glfwPollEvents();
     // Closing the window asks first when the config has unsaved changes.
     if (glfwWindowShouldClose(window)) {

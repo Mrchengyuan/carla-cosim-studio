@@ -80,7 +80,9 @@ void KpiTile(const char* label, const char* value, const char* unit, float width
 void SectionCaption(const char* text);
 // Flat fold-out header (monitor sections, optional groups). Returns open.
 // Click targets for the --tour self-test: widgets record where they are so
-// the tour can press them with real mouse events.
+// the tour can press them with real mouse events. Disabled outside --tour.
+void SetRecordTargets(bool on);
+bool RecordingTargets();
 void RecordTarget(const std::string& name);
 // The same for a part of the last item (e.g. the "+" button of an InputDouble).
 void RecordTarget(const std::string& name, const ImVec2& min, const ImVec2& max);

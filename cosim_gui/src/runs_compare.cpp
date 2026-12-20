@@ -41,6 +41,8 @@ std::vector<float> Floats(const json& a) {
   for (const json& x : a) v.push_back(x.is_number() ? x.get<float>() : NAN);
   return v;
 }
+
+const std::vector<float> kEmptyFloats;
 }  // namespace
 
 void App::RunsRefresh() {
@@ -75,10 +77,55 @@ void App::RunsToggle(const std::string& folder) {
         if (k != runs_sel_.end()) runs_sel_.erase(k);
         return;
       }
-      runs_series_[folder] = r;
+      // Pre-parse all numeric arrays once on arrival (zero per-frame JSON parsing in DrawCompare).
+      RunSeriesCache sc;
+      sc.name = r.value("name", std::string());
+      sc.folder = r.value("folder", folder);
+      if (auto jt = r.find("t"); jt != r.end()) sc.t = Floats(*jt);
+      if (auto jt = r.find("x"); jt != r.end()) sc.x = Floats(*jt);
+      if (auto jt = r.find("y"); jt != r.end()) sc.y = Floats(*jt);
+      if (auto jt = r.find("speed"); jt != r.end()) sc.speed = Floats(*jt);
+      if (auto jt = r.find("offset"); jt != r.end()) sc.offset = Floats(*jt);
+      if (auto jt = r.find("heading_err"); jt != r.end()) sc.heading_err = Floats(*jt);
+      if (auto ju = r.find("u"); ju != r.end() && ju->is_array()) {
+        sc.u.reserve(ju->size());
+        for (const json& col : *ju) sc.u.push_back(Floats(col));
+      }
+      if (auto jn = r.find("u_names"); jn != r.end() && jn->is_array()) {
+        sc.u_names.reserve(jn->size());
+        for (const json& nm : *jn) sc.u_names.push_back(nm.is_string() ? nm.get<std::string>() : std::string());
+      }
+      if (auto jd = r.find("debug"); jd != r.end() && jd->is_object()) {
+        sc.debug.reserve(jd->size());
+        for (const auto& kv : jd->items()) sc.debug.emplace_back(kv.key(), Floats(kv.value()));
+      }
+      if (!sc.t.empty() && std::isfinite(sc.t.back())) sc.t_max = sc.t.back();
+      runs_series_[folder] = std::move(sc);
     });
   }
   compare_open_ = true;
+}
+
+void App::BuildRunOutputCache() {
+  run_out_lines_.clear();
+  run_out_algo_lines_.clear();
+  run_out_text_ = run_out_.value("text", std::string());
+  size_t a = 0;
+  while (a < run_out_text_.size()) {
+    size_t b = run_out_text_.find('\n', a);
+    if (b == std::string::npos) b = run_out_text_.size();
+    const size_t len = b - a;
+    const std::string_view sv(run_out_text_.data() + a, len);
+    const bool algo = sv.find("[算法] ") != std::string_view::npos;
+    int kind = 0;
+    if (sv.find("[错误] ") != std::string_view::npos) kind = 3;
+    else if (sv.find("[警告] ") != std::string_view::npos) kind = 2;
+    else if (algo) kind = 1;
+    RunOutLine ln{a, len, kind};
+    run_out_lines_.push_back(ln);
+    if (algo) run_out_algo_lines_.push_back(ln);
+    a = b + 1;
+  }
 }
 
 void App::DrawPanelRuns() {
@@ -100,7 +147,9 @@ void App::DrawPanelRuns() {
   ui::RecordTarget("runs:refresh");
   const std::string err = runs_list_.value("error", std::string());
   if (!err.empty()) ImGui::TextColored(p.text_dim, "%s", err.c_str());
-  const json runs = runs_list_.value("runs", json::array());
+  const json& runs = (runs_list_.is_object() && runs_list_.contains("runs") && runs_list_["runs"].is_array())
+                         ? runs_list_["runs"]
+                         : json::array();
   ui::DimWrapped("勾选最多 4 次运行（再勾第 5 次时，最早勾的那次取消）：下面并排比较指标，“对比”面板叠画轨迹和曲线。");
   // Fixed column widths, scrolled sideways when the panel is narrow (not squeezed to a letter).
   if (ImGui::BeginTable("##runs", 8, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
@@ -141,11 +190,11 @@ void App::DrawPanelRuns() {
       ImGui::TableNextColumn();
       ImGui::TextUnformatted(r.value("vehicle", std::string()).c_str());
       ImGui::TableNextColumn();
-      ImGui::TextUnformatted(r.value("map", json("")).is_string() ? r["map"].get<std::string>().c_str() : "");
+      ImGui::TextUnformatted(r.contains("map") && r["map"].is_string() ? r["map"].get_ref<const std::string&>().c_str() : "");
       ImGui::TableNextColumn();
       const double dur = Num(r, "duration");
       ImGui::TextUnformatted(std::isnan(dur) ? "—" : Fmt("%.1f", dur).c_str());
-      const json k = r.value("kpi", json::object());
+      const json& k = (r.contains("kpi") && r["kpi"].is_object()) ? r["kpi"] : json::object();
       ImGui::TableNextColumn();
       const double rms = Num(k, "lane_offset_rms");
       ImGui::TextUnformatted(std::isnan(rms) ? "—" : Fmt("%.3f", rms).c_str());
@@ -170,10 +219,10 @@ void App::DrawPanelRuns() {
                             {"ttc_min", "最小 TTC (s)", +1, "%.2f"}, {"accel_max", "最大加速度 (m/s²)", -1, "%.2f"},
                             {"decel_max", "最大减速度 (m/s²)", -1, "%.2f"}, {"jerk_max", "最大 jerk (m/s³)", -1, "%.1f"},
                             {"ay_max", "最大侧向加速度", -1, "%.2f"}, {"distance", "行驶距离 (m)", 0, "%.0f"}};
-  std::vector<json> picked;
+  std::vector<const json*> picked;
   for (const auto& f : runs_sel_)
     for (const json& r : runs)
-      if (r.value("folder", std::string()) == f) picked.push_back(r);
+      if (r.value("folder", std::string()) == f) picked.push_back(&r);
   const int n = static_cast<int>(picked.size());
   if (ImGui::BeginTable("##kpis", n + 1, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
     ImGui::TableSetupColumn("指标", ImGuiTableColumnFlags_WidthStretch, 2.2f);
@@ -183,7 +232,7 @@ void App::DrawPanelRuns() {
     ImGui::TextUnformatted("指标");
     for (int j = 0; j < n; ++j) {
       ImGui::TableNextColumn();
-      ImGui::TextColored(kRunColors[j], "%s  %s", kLetters[j], picked[j].value("controller", std::string()).c_str());
+      ImGui::TextColored(kRunColors[j], "%s  %s", kLetters[j], picked[j]->value("controller", std::string()).c_str());
     }
     auto row = [&](const char* name, const std::vector<double>& v, int better, const char* fmt) {
       ImGui::TableNextRow();
@@ -204,24 +253,28 @@ void App::DrawPanelRuns() {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     ImGui::TextUnformatted("判定");
-    for (const json& r : picked) {
+    for (const json* r : picked) {
       ImGui::TableNextColumn();
-      const json v = r.value("verdict", json());
-      if (!v.is_object()) { ImGui::TextColored(p.text_dim, "—"); continue; }
-      if (v.value("passed", false)) ImGui::TextColored(p.success, "通过");
+      auto vit = r->find("verdict");
+      if (vit == r->end() || !vit->is_object()) { ImGui::TextColored(p.text_dim, "—"); continue; }
+      if (vit->value("passed", false)) ImGui::TextColored(p.success, "通过");
       else {
         ImGui::TextColored(p.danger, "未通过");
         std::string why;
-        for (const json& f : v.value("fails", json::array())) why += (why.empty() ? "" : "\n") + f.get<std::string>();
+        if (auto fit = vit->find("fails"); fit != vit->end() && fit->is_array())
+          for (const json& f : *fit) why += (why.empty() ? "" : "\n") + f.get<std::string>();
         if (ImGui::IsItemHovered() && !why.empty()) ImGui::SetTooltip("%s", why.c_str());
       }
     }
     std::vector<double> dur;
-    for (const json& r : picked) dur.push_back(Num(r, "duration"));
+    for (const json* r : picked) dur.push_back(Num(*r, "duration"));
     row("时长 (s)", dur, 0, "%.1f");
     for (const K& k : kKpis) {
       std::vector<double> v;
-      for (const json& r : picked) v.push_back(Num(r.value("kpi", json::object()), k.key));
+      for (const json* r : picked) {
+        auto kit = r->find("kpi");
+        v.push_back(kit != r->end() && kit->is_object() ? Num(*kit, k.key) : NAN);
+      }
       row(k.name, v, k.better, k.fmt);
     }
     ImGui::EndTable();
@@ -242,6 +295,7 @@ void App::DrawPanelRuns() {
       run_out_pending_ = false;
       run_out_folder_ = folder;
       run_out_ = ok ? r : json{{"error", err}};
+      BuildRunOutputCache();
       run_out_open_ = true;
     });
   }
@@ -262,27 +316,25 @@ void App::DrawRunOutput() {
     if (run_out_.contains("error")) {
       ImGui::TextColored(p.warning, "%s", run_out_.value("error", std::string()).c_str());
     } else {
-      const std::string text = run_out_.value("text", std::string());
       ImGui::Checkbox("只看算法输出", &run_out_algo_only_);
       ImGui::SameLine();
-      if (ui::Button(ICON_FA_COPY, "复制全部")) ImGui::SetClipboardText(text.c_str());
+      if (ui::Button(ICON_FA_COPY, "复制全部")) ImGui::SetClipboardText(run_out_text_.c_str());
       ImGui::SameLine();
       ImGui::TextColored(p.text_dim, "%d 行%s  ·  %s", run_out_.value("lines", 0),
                          run_out_.value("truncated", false) ? "（太长，只显示最后 2 MB）" : "",
                          (fs::u8path(run_out_folder_) / "output.txt").u8string().c_str());
       ImGui::BeginChild("##outtext", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
-      size_t a = 0;
-      while (a < text.size()) {
-        size_t b = text.find('\n', a);
-        if (b == std::string::npos) b = text.size();
-        const std::string line = text.substr(a, b - a);
-        a = b + 1;
-        const bool algo = line.find("[算法] ") != std::string::npos;
-        if (run_out_algo_only_ && !algo) continue;
-        const ImVec4 col = line.find("[错误] ") != std::string::npos ? p.danger
-                           : line.find("[警告] ") != std::string::npos ? p.warning
-                           : algo ? p.text : p.text_dim;
-        ImGui::TextColored(col, "%s", line.c_str());
+      const auto& lines = run_out_algo_only_ ? run_out_algo_lines_ : run_out_lines_;
+      ImGuiListClipper clip;
+      clip.Begin(static_cast<int>(lines.size()));
+      while (clip.Step()) {
+        for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+          const RunOutLine& ln = lines[static_cast<size_t>(i)];
+          const ImVec4 col = ln.kind == 3 ? p.danger : ln.kind == 2 ? p.warning : ln.kind == 1 ? p.text : p.text_dim;
+          ImGui::PushStyleColor(ImGuiCol_Text, col);
+          ImGui::TextUnformatted(run_out_text_.data() + ln.off, run_out_text_.data() + ln.off + ln.len);
+          ImGui::PopStyleColor();
+        }
       }
       ui::RecordTarget("runs:output_text");
       ImGui::EndChild();
@@ -394,7 +446,7 @@ void App::DrawIdent() {
 
 void App::DrawCompare() {
   const ui::Palette& p = ui::Colors();
-  std::vector<std::pair<int, const json*>> ser;  // (slot, series)
+  std::vector<std::pair<int, const RunSeriesCache*>> ser;  // (slot, cached series)
   for (size_t j = 0; j < runs_sel_.size(); ++j) {
     auto it = runs_series_.find(runs_sel_[j]);
     if (it != runs_series_.end()) ser.push_back({static_cast<int>(j), &it->second});
@@ -405,15 +457,13 @@ void App::DrawCompare() {
   }
   // Legend and the self.debug value to plot (the names of the picked runs).
   for (const auto& [slot, s] : ser) {
-    ImGui::TextColored(kRunColors[slot], "■ %s  %s", kLetters[slot], s->value("name", std::string()).c_str());
+    ImGui::TextColored(kRunColors[slot], "■ %s  %s", kLetters[slot], s->name.c_str());
     ImGui::SameLine(0, ImGui::GetFontSize());
   }
   std::vector<std::string> dbg;
-  for (const auto& [slot, s] : ser) {
-    const json d = s->value("debug", json::object());  // (not items() of a temporary: it would be gone)
-    for (const auto& kv : d.items())
-      if (std::find(dbg.begin(), dbg.end(), kv.key()) == dbg.end()) dbg.push_back(kv.key());
-  }
+  for (const auto& [slot, s] : ser)
+    for (const auto& kv : s->debug)
+      if (std::find(dbg.begin(), dbg.end(), kv.first) == dbg.end()) dbg.push_back(kv.first);
   if (!dbg.empty()) {
     if (std::find(dbg.begin(), dbg.end(), compare_dbg_) == dbg.end()) compare_dbg_ = dbg[0];
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
@@ -429,10 +479,7 @@ void App::DrawCompare() {
   }
   // Timeline: play / pause, the time, the speed; 在 CARLA 里看这一刻 (run A).
   double t_max = 0.0;
-  for (const auto& [slot, s] : ser) {
-    const json tj = s->value("t", json::array());
-    if (!tj.empty() && tj.back().is_number()) t_max = std::max(t_max, tj.back().get<double>());
-  }
+  for (const auto& [slot, s] : ser) t_max = std::max(t_max, s->t_max);
   if (compare_play_) {
     compare_t_ += ImGui::GetIO().DeltaTime * compare_speed_;
     if (compare_t_ >= t_max) { compare_t_ = t_max; compare_play_ = false; }
@@ -469,7 +516,7 @@ void App::DrawCompare() {
     compare_replay_pending_ = true;
     compare_sent_t_ = compare_t_;
     compare_sent_at_ = ImGui::GetTime();
-    be_.Request("replay_pose", {{"folder", ser[0].second->value("folder", std::string())}, {"t", compare_t_}},
+    be_.Request("replay_pose", {{"folder", ser[0].second->folder}, {"t", compare_t_}},
                 [this](bool ok, const json&, const std::string& err) {
                   compare_replay_pending_ = false;
                   if (!ok) {
@@ -482,15 +529,14 @@ void App::DrawCompare() {
   if (!compare_carla_) compare_sent_t_ = -1.0;  // switched on again: send at once
   // The values at this time, a line per run.
   for (const auto& [slot, s] : ser) {
-    const std::vector<float> t = Floats(s->value("t", json::array()));
-    const json u = s->value("u", json::array()), names = s->value("u_names", json::array());
-    std::string line = Fmt("%s  车速 %.1f  偏差 %.3f m", kLetters[slot], ValueAt(t, Floats(s->value("speed", json::array())), compare_t_),
-                           ValueAt(t, Floats(s->value("offset", json::array())), compare_t_));
-    for (size_t i = 0; i < u.size() && i < names.size(); ++i)
-      line += Fmt("  %s %.3g", names[i].get<std::string>().c_str(), ValueAt(t, Floats(u[i]), compare_t_));
-    const json d = s->value("debug", json::object());
-    if (!compare_dbg_.empty() && d.contains(compare_dbg_))
-      line += Fmt("  %s %.4g", compare_dbg_.c_str(), ValueAt(t, Floats(d[compare_dbg_]), compare_t_));
+    std::string line = Fmt("%s  车速 %.1f  偏差 %.3f m", kLetters[slot], ValueAt(s->t, s->speed, compare_t_),
+                           ValueAt(s->t, s->offset, compare_t_));
+    for (size_t i = 0; i < s->u.size() && i < s->u_names.size(); ++i)
+      line += Fmt("  %s %.3g", s->u_names[i].c_str(), ValueAt(s->t, s->u[i], compare_t_));
+    if (!compare_dbg_.empty()) {
+      if (const auto* dv = s->FindDebug(compare_dbg_))
+        line += Fmt("  %s %.4g", compare_dbg_.c_str(), ValueAt(s->t, *dv, compare_t_));
+    }
     ImGui::TextColored(kRunColors[slot], "%s", line.c_str());
   }
   const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -503,11 +549,11 @@ void App::DrawCompare() {
     if (ImPlot::BeginPlot(Fmt("%s###%s", title, id).c_str(), sz, pf)) {
       ImPlot::SetupAxes(nullptr, nullptr, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
       for (const auto& [slot, s] : ser) {
-        const std::vector<float> t = Floats(s->value("t", json::array())), y = Floats(get(*s));
-        const int nn = static_cast<int>(std::min(t.size(), y.size()));
+        const std::vector<float>& y = get(*s);
+        const int nn = static_cast<int>(std::min(s->t.size(), y.size()));
         ImPlotSpec spec = line;
         spec.LineColor = kRunColors[slot];
-        if (nn > 1) ImPlot::PlotLine(kLetters[slot], t.data(), y.data(), nn, spec);
+        if (nn > 1) ImPlot::PlotLine(kLetters[slot], s->t.data(), y.data(), nn, spec);
       }
       ImPlotSpec cur;
       cur.LineColor = ImVec4(1, 1, 1, 0.55f);
@@ -519,14 +565,12 @@ void App::DrawCompare() {
   if (ImPlot::BeginPlot("轨迹（CarSim 全局坐标，m）###cmpxy", sz, pf | ImPlotFlags_Equal)) {
     ImPlot::SetupAxes("X", "Y", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
     for (const auto& [slot, s] : ser) {
-      const std::vector<float> x = Floats(s->value("x", json::array())), y = Floats(s->value("y", json::array()));
       ImPlotSpec spec = line;
       spec.LineColor = kRunColors[slot];
-      const int nn = static_cast<int>(std::min(x.size(), y.size()));
-      if (nn > 1) ImPlot::PlotLine(kLetters[slot], x.data(), y.data(), nn, spec);
+      const int nn = static_cast<int>(std::min(s->x.size(), s->y.size()));
+      if (nn > 1) ImPlot::PlotLine(kLetters[slot], s->x.data(), s->y.data(), nn, spec);
       // Where it is at the timeline's time.
-      const std::vector<float> t = Floats(s->value("t", json::array()));
-      const double px = ValueAt(t, x, compare_t_), py = ValueAt(t, y, compare_t_);
+      const double px = ValueAt(s->t, s->x, compare_t_), py = ValueAt(s->t, s->y, compare_t_);
       if (std::isfinite(px) && std::isfinite(py)) {
         ImPlotSpec dot;
         dot.Marker = ImPlotMarker_Circle;
@@ -540,20 +584,27 @@ void App::DrawCompare() {
   }
   ui::RecordTarget("compare:plots");
   ImGui::SameLine();
-  series_plot("车速", "cmpv", [](const json& s) { return s.value("speed", json::array()); });
+  series_plot("车速", "cmpv", [](const RunSeriesCache& s) -> const std::vector<float>& { return s.speed; });
   ImGui::SameLine();
-  series_plot("车道偏差 (m)", "cmpoff", [](const json& s) { return s.value("offset", json::array()); });
+  series_plot("车道偏差 (m)", "cmpoff", [](const RunSeriesCache& s) -> const std::vector<float>& { return s.offset; });
   // Row 2: the algorithm's outputs (named by the first run's kind), its self.debug value.
-  const json names = ser[0].second->value("u_names", json::array());
-  auto uname = [&](size_t i) { return names.size() > i && names[i].is_string() ? names[i].get<std::string>() : Fmt("导入 %d", static_cast<int>(i + 1)); };
+  const auto& names = ser[0].second->u_names;
+  auto uname = [&](size_t i) { return i < names.size() && !names[i].empty() ? names[i] : Fmt("导入 %d", static_cast<int>(i + 1)); };
   const size_t last_u = names.size() >= 3 ? 2 : 1;
-  series_plot(uname(0).c_str(), "cmpu0", [](const json& s) { const json u = s.value("u", json::array()); return u.size() > 0 ? u[0] : json::array(); });
+  series_plot(uname(0).c_str(), "cmpu0", [](const RunSeriesCache& s) -> const std::vector<float>& {
+    return !s.u.empty() ? s.u[0] : kEmptyFloats;
+  });
   ImGui::SameLine();
-  series_plot(uname(last_u).c_str(), "cmpu1", [last_u](const json& s) { const json u = s.value("u", json::array()); return u.size() > last_u ? u[last_u] : json::array(); });
+  series_plot(uname(last_u).c_str(), "cmpu1", [last_u](const RunSeriesCache& s) -> const std::vector<float>& {
+    return s.u.size() > last_u ? s.u[last_u] : kEmptyFloats;
+  });
   ImGui::SameLine();
   if (!dbg.empty())
     series_plot(Fmt("%s（算法）", compare_dbg_.c_str()).c_str(), "cmpdbg",
-                [this](const json& s) { const json d = s.value("debug", json::object()); return d.contains(compare_dbg_) ? d[compare_dbg_] : json::array(); });
+                [this](const RunSeriesCache& s) -> const std::vector<float>& {
+                  const auto* dv = s.FindDebug(compare_dbg_);
+                  return dv ? *dv : kEmptyFloats;
+                });
   else
-    series_plot("航向偏差", "cmphe", [](const json& s) { return s.value("heading_err", json::array()); });
+    series_plot("航向偏差", "cmphe", [](const RunSeriesCache& s) -> const std::vector<float>& { return s.heading_err; });
 }

@@ -3,9 +3,9 @@
 #pragma once
 
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -13,7 +13,42 @@
 #include "imgui.h"
 #include "platform.h"
 
-struct TourStep;
+struct TourStep {
+  int panel;
+  std::function<void()> action;
+  std::function<bool()> ready;
+  std::string shot;
+};
+
+// O(1)-amortized sliding window with contiguous storage for ImPlot::PlotLine.
+struct SlidingVec {
+  std::vector<float> buf;
+  size_t head = 0;
+
+  SlidingVec() = default;
+  SlidingVec(size_t count, float val) : buf(count, val), head(0) {}
+
+  void push(float v, size_t max_len) {
+    buf.push_back(v);
+    if (buf.size() - head > max_len) {
+      ++head;
+      if (head >= max_len) {
+        buf.erase(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(head));
+        head = 0;
+      }
+    }
+  }
+  void clear() {
+    buf.clear();
+    head = 0;
+  }
+  size_t size() const { return buf.size() - head; }
+  bool empty() const { return buf.size() == head; }
+  const float* data() const { return buf.data() + head; }
+  const float* begin() const { return buf.data() + head; }
+  const float* end() const { return buf.data() + buf.size(); }
+  float operator[](size_t i) const { return buf[head + i]; }
+};
 
 enum Panel {
   kPanelConnect,
@@ -52,7 +87,12 @@ class App {
   ~App();
 
   void Init(int argc, char** argv);
+  void SetWakeCallback(std::function<void()> cb) { be_.SetWakeCallback(std::move(cb)); }
   void Frame();
+  // Lightweight background tick while the window is iconified (no ImGui/GL work).
+  void TickMinimized();
+  // True when nothing is animating or receiving input: main loop waits on events.
+  bool IsIdle() const;
   // Between the platform backend's NewFrame (which reads the real cursor) and
   // ImGui::NewFrame: tour clicks queued here win over the cursor on every OS.
   void BeforeNewFrame() { TourClick(); }
@@ -68,7 +108,8 @@ class App {
   bool ThemeChanged() { bool c = theme_changed_; theme_changed_ = false; return c; }
 
  private:
-  // ---------------------------------------------------------- layout (ui_layout.cpp)
+  // ---------------------------------------------------------- layout (ui_layout.cpp / ui_viewport.cpp / ui_bottom_tabs.cpp)
+  void PollBackend();
   void FrameBody();  // Frame() after polling the backend
   void DrawMenuBar();
   void DrawAbout();
@@ -91,7 +132,7 @@ class App {
   void DrawStatusBar();
   bool PageEnabled(int panel) const;  // pages that only edit the config or read datasets work without CARLA
 
-  // ---------------------------------------------------------- panels (panels.cpp)
+  // ---------------------------------------------------------- panels (panels.cpp / panel_*.cpp)
   void DrawPanelConnect();
   void DrawPanelWorld();
   void DrawPanelTraffic();
@@ -102,11 +143,11 @@ class App {
   void DrawPanelRuns();
   void DrawPanelBatch();
   void BatchTick();
-  std::vector<json> BatchPlan();
+  const std::vector<json>& BatchPlan();
   void DrawCompare();
   void DrawIdent();
   void DrawDisturb();
-  void DrawCriteria();  // 通过标准 (批量测试 page, config "criteria")  // 干扰 (驾驶模式 page, run.disturb)  // 车辆参数辨识 card (运行对比 page)
+  void DrawCriteria();  // 通过标准 (批量测试 page, config "criteria")
   void RunsRefresh();
   void RunsToggle(const std::string& folder);
   void DrawPanelScene();
@@ -118,7 +159,7 @@ class App {
   void BackendPathStatus(const std::string& path);  // check / cross under a path the backend reads
   void EditAlgoPath(json& ctl);
   void DrawAlgoParams(const json& ctl);
-  void DrawWorldFixed();                        // 控制算法 file field with its “浏览…”
+  void DrawWorldFixed();
   void AlgoBrowse(const std::string& path);            // remote: a folder of the server (controller_browse)
   void DrawAlgoBrowser(json& ctl);                     // remote: the server's algorithm files to pick from
 
@@ -164,6 +205,7 @@ class App {
   json PaneSpec(const std::string& source, int w, int h) const;
   json RigMount(const json& s) const;      // a rig sensor's mount for a view, in the rig's frame
   std::vector<std::pair<std::string, std::string>> ViewSources();  // (source id, label) for pane pickers
+  std::string ViewSourceLabel(const std::string& source);          // fast single-source label lookup
   void DrawPane(int i, ImVec2 pos, ImVec2 size);
 
   // ---------------------------------------------------------- dataset browser (dataset_browser.cpp)
@@ -183,10 +225,12 @@ class App {
   void LoadConfig(const std::string& path);
   void ConformConfig();
   void SaveConfig(const std::string& path);
-  bool ConfigDirty() const { return cfg_ != saved_cfg_; }
+  bool ConfigDirty() const;
+  void InvalidateDirtyCache() const { cfg_dirty_frame_ = -1; }
   void SavePrefs();
   void OnEvent(const json& ev);
   void Log(const std::string& msg, const std::string& level = "info");
+  void ClearLog();
   void Call(const std::string& cmd, json args, std::function<void(const json&)> on_ok,
             const std::string& busy_text = "");
   const json* SelectedVehicleSpec() const;
@@ -202,6 +246,7 @@ class App {
 
   // ---------------------------------------------------------- state
   BackendClient be_;
+  std::vector<BackendClient::BinaryFrame> rx_frames_;  // scratch buffer for PollFrames()
   plat::Process backend_proc_;
   json prefs_;
   json prefs_file_;          // prefs as read from the file (before command-line overrides)
@@ -211,6 +256,11 @@ class App {
   json cfg_;                // run config, same schema as settings.py
   std::string cfg_path_;
   json saved_cfg_;          // cfg_ as last loaded or saved: unsaved changes = cfg_ != saved_cfg_
+  mutable int cfg_dirty_frame_ = -1;
+  mutable bool cfg_dirty_val_ = false;
+  int active_frames_ = 15;
+  double last_reconnect_try_ = -10.0;
+  double last_disk_refresh_ = 0.0;
   bool quit_ = false;
   bool quit_ask_ = false, reset_ask_ = false;  // open that confirmation dialog next frame
   std::string draw_error_;  // what the last frame cut short by a bad value threw (logged once)
@@ -252,6 +302,8 @@ class App {
   int vehicle_sel_ = -1;
   std::string vehicle_filter_;
   json spawn_points_ = json::array();
+  std::vector<float> spawn_xs_, spawn_ys_;  // cached float coordinates of spawn_points_
+  float spawn_x0_ = 0, spawn_x1_ = 0, spawn_y0_ = 0, spawn_y1_ = 0;
   json actors_ = json::array();
   std::string actor_filter_ = "*";
   float ego_color_[3] = {0.12f, 0.20f, 0.55f};
@@ -286,16 +338,18 @@ class App {
   std::string scene_hover_;          // object id under the mouse in the scene table
   bool scene_moving_only_ = false;   // scene tab: hide the parked cars of the map
   json draw_ = json::array();        // the algorithm's lines (self.draw), ego frame: the 轨迹 tab
-  // 运行对比: the run records of a record dir, up to 4 picked, their time series; the 对比 panel.
   // 算法参数: the algorithm file's upper-case constants (the backend's controller_params), for which file.
   json algo_params_ = json::object();
   std::string algo_params_path_;
   bool algo_params_pending_ = false;
+  int algo_params_ver_ = 0;
   // 批量测试: what to run (scenario presets x spawn points x values of one algorithm constant),
   // the runs one after the other, their results and the report.
   bool batch_scn_[9] = {true, false, false, false, false, false, false, false, false};  // 不开封道, closures, moving actors
   std::string batch_spawns_, batch_param_, batch_values_;
   double batch_duration_ = 40.0;
+  std::string batch_plan_key_;
+  std::vector<json> batch_plan_cache_;
   std::vector<json> batch_items_, batch_results_;
   int batch_i_ = -1;
   bool batch_running_ = false, batch_stop_ = false, batch_wait_ = false;
@@ -306,10 +360,25 @@ class App {
   std::string batch_map_;
   std::string batch_dir_;
   json batch_report_ = json::object();
+
+  // 运行对比: pre-parsed time series per run folder (eliminates per-frame JSON extraction).
+  struct RunSeriesCache {
+    std::string name, folder;
+    std::vector<float> t, x, y, speed, offset, heading_err;
+    std::vector<std::vector<float>> u;
+    std::vector<std::string> u_names;
+    std::vector<std::pair<std::string, std::vector<float>>> debug;
+    double t_max = 0.0;
+    const std::vector<float>* FindDebug(const std::string& key) const {
+      for (const auto& kv : debug)
+        if (kv.first == key) return &kv.second;
+      return nullptr;
+    }
+  };
   std::string runs_path_;
   json runs_list_ = json::object();
   std::vector<std::string> runs_sel_;
-  std::map<std::string, json> runs_series_;
+  std::map<std::string, RunSeriesCache> runs_series_;
   int runs_pending_ = 0;
   bool compare_open_ = false, compare_focus_ = false;
   std::string compare_dbg_;          // the self.debug value shown in the 对比 panel
@@ -323,10 +392,17 @@ class App {
   // 检查 .sim (CarSim 动力学 page): the backend's check_sim result, a request out.
   json simcheck_;
   bool simcheck_pending_ = false;
-  // 运行对比: run A's 输出 (output.txt) in a window.
+  // 运行对比: run A's 输出 (output.txt) in a window (pre-split for ImGuiListClipper).
+  struct RunOutLine {
+    size_t off = 0, len = 0;
+    int kind = 0;  // 0=normal, 1=algo, 2=warn, 3=error
+  };
   json run_out_;
+  std::string run_out_text_;
+  std::vector<RunOutLine> run_out_lines_, run_out_algo_lines_;
   std::string run_out_folder_;
   bool run_out_open_ = false, run_out_pending_ = false, run_out_algo_only_ = false;
+  void BuildRunOutputCache();
   void DrawRunOutput();
   // 文件 → 从模板新建 (the backend's templates_list) / 最近打开 (prefs "recent_configs").
   json templates_;
@@ -344,9 +420,9 @@ class App {
   static constexpr int kHist = 900;
   // h_thr_, h_brk_, h_u3_: the first three values control() returned (imports 1-3);
   // h_steer_*: front wheel angles, + = left (CarSim's sign).
-  std::vector<float> h_t_, h_speed_, h_steer_fl_, h_steer_fr_, h_rt_, h_susp_[4], h_thr_, h_brk_, h_u3_;
+  SlidingVec h_t_, h_speed_, h_steer_fl_, h_steer_fr_, h_rt_, h_susp_[4], h_thr_, h_brk_, h_u3_;
   // The algorithm's self.debug values over time (a series per name, in the order they came; NaN: not given).
-  std::vector<std::pair<std::string, std::vector<float>>> h_dbg_;
+  std::vector<std::pair<std::string, SlidingVec>> h_dbg_;
   // The .sim's imports as the last telemetry had them: [油门, 制动, 方向盘] (the
   // default 3, and always with CARLA dynamics) or else shown as 导入 1 ... n.
   int n_imports_ = 3;
@@ -356,10 +432,11 @@ class App {
   float kb_throttle_ = 0, kb_brake_ = 0, kb_steer_ = 0;
   double kb_last_send_ = 0;
 
-  struct LogLine { std::string level, time, text; };
+  struct LogLine { std::string level, time, text; bool multiline = false; };
   std::deque<LogLine> log_;
   bool log_open_ = true, log_scroll_ = false;  // log_open_: bottom dock visible
   int log_errors_ = 0;
+  int log_count_warn_ = 0, log_count_err_ = 0, log_count_algo_ = 0, log_count_other_ = 0;
   int log_filter_ = 0;  // 0 all, 1 warnings + errors, 2 errors, 3 the control algorithm's own output
 
   // window layout (sizes in pixels, set from the font size on the first frame)
@@ -374,7 +451,7 @@ class App {
   int dock_tab_select_ = -1;                       // >= 0: select this dock tab next frame
   bool view_auto_ = true;                          // open the viewport camera when an ego appears
   int view_auto_ego_ = 0;
-  std::vector<float> trail_x_, trail_y_;           // ego path of the current run (minimap)
+  SlidingVec trail_x_, trail_y_;                   // ego path of the current run (minimap)
   std::string run_note_, run_note_level_;          // why the last run ended (viewport banner)
   int run_note_ego_ = 0;                           // the ego that banner is about
   bool nav_collapsed_[8] = {};
@@ -385,6 +462,7 @@ class App {
   std::string view_rig_sensor_;  // non-empty: previewing a rig camera
   int view_res_ = 2;  // 960x540: the viewport is large
   unsigned int view_tex_ = 0;
+  int view_tex_w_ = 0, view_tex_h_ = 0;
   int view_w_ = 0, view_h_ = 0, view_frames_ = 0;
   int views_pending_ = 0;  // views_set calls not answered yet
   std::vector<unsigned char> view_pixels_;
@@ -395,6 +473,7 @@ class App {
   struct ViewPane {
     std::string source;          // cam:chase … | semantic | depth | instance | lidar | radar | rig:<name>
     unsigned int tex = 0;
+    int tex_w = 0, tex_h = 0;
     int w = 0, h = 0, frames = 0;
     std::vector<unsigned char> px;
     bool dirty = false;
@@ -413,7 +492,7 @@ class App {
   double ds_last_step_ = 0;
   ViewPane ds_panes_[2];
 
-  // --tour automation (screenshots of every panel for testing)
+  // --tour automation (tour.cpp: screenshots of every panel for testing)
   std::string tour_dir_;
   std::vector<TourStep>* tour_ = nullptr;
   size_t tour_i_ = 0;

@@ -1,6 +1,7 @@
 #include "ui_kit.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <map>
 
 #include "imgui_internal.h"
@@ -290,8 +291,19 @@ bool Button(const char* icon, const char* text, Kind kind, ImVec2 size) {
     push(ImGuiCol_Border, Mix(base, ImVec4(0, 0, 0, 1), 0.15f));
     push(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
   }
-  std::string label = icon && *icon ? std::string(icon) + "  " + text : std::string(text);
-  bool r = ImGui::Button(label.c_str(), size);
+  bool r = false;
+  if (icon && *icon) {
+    char buf[256];
+    const int n = std::snprintf(buf, sizeof(buf), "%s  %s", icon, text);
+    if (n >= 0 && static_cast<size_t>(n) < sizeof(buf)) {
+      r = ImGui::Button(buf, size);
+    } else {
+      std::string label = std::string(icon) + "  " + text;
+      r = ImGui::Button(label.c_str(), size);
+    }
+  } else {
+    r = ImGui::Button(text, size);
+  }
   ImGui::PopStyleColor(pushed);
   return r;
 }
@@ -411,14 +423,26 @@ std::map<std::string, Target>& Targets() {
 }  // namespace
 
 namespace {
+bool g_record_targets = false;
 std::string g_tour_target;
 }
 
+void SetRecordTargets(bool on) {
+  g_record_targets = on;
+  if (!on) Targets().clear();
+}
+
+bool RecordingTargets() { return g_record_targets; }
+
 void SetTourTarget(const std::string& name) { g_tour_target = name; }
 
-void RecordTarget(const std::string& name) { RecordTarget(name, ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); }
+void RecordTarget(const std::string& name) {
+  if (!g_record_targets) return;
+  RecordTarget(name, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+}
 
 void RecordTarget(const std::string& name, const ImVec2& a, const ImVec2& b) {
+  if (!g_record_targets) return;
   Targets()[name] = {ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), ImGui::GetFrameCount()};
   if (name == g_tour_target) {
     // Like a user scrolling to it: a target outside the visible part of its

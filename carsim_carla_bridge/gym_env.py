@@ -184,7 +184,7 @@ class CoSimEnv(gym.Env):
             raise RuntimeError("回合已经结束（或还没 reset()）：先调用 reset()")
         a = np.clip(np.asarray(action, dtype=np.float64).reshape(-1), self.action_space.low, self.action_space.high)
         self._driver.action = [float(x) for x in a]
-        tel = self._session.step()
+        tel = self._session.step(emit_gui=False)
         hits = tel.get("collisions", [])
         info, rich = self._make_info(hits)
         reason = None

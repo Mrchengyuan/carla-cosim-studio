@@ -76,6 +76,96 @@ extern "C" __global__ void rollout(const double* seq, const double* x0, const do
 }
 """
 
+_FUSED_KERNEL = r"""
+__device__ double pac_f(double alpha, double B, double C, double D, double E) {
+  double Ba = B * alpha;
+  return D * sin(C * atan(Ba - E * (Ba - atan(Ba))));
+}
+__device__ double clip_f(double v, double lo, double hi) { return fmin(fmax(v, lo), hi); }
+
+extern "C" __global__ void rollout_fused(const double* raw, const double* M, const double* step,
+                                         const double* p, double* cost, double* xy,
+                                         int K, int T, int P, int record) {
+  __shared__ double sp[32];
+  __shared__ double sM[64 * 16];
+  __shared__ double sstep[8 + 32 + 64 * 10];
+  const int mp_n = T * P;
+  const int step_n = 8 + 2 * P + 10 * T;
+  if (threadIdx.x < 32) sp[threadIdx.x] = p[threadIdx.x];
+  for (int i = threadIdx.x; i < mp_n; i += blockDim.x) sM[i] = M[i];
+  for (int i = threadIdx.x; i < step_n; i += blockDim.x) sstep[i] = step[i];
+  __syncthreads();
+
+  int k = blockDim.x * blockIdx.x + threadIdx.x;
+  if (k >= K) return;
+
+  const double* sx0 = sstep;
+  const double* sa0 = sstep + 6;
+  const double* scenter = sstep + 8;
+  const double* snom = scenter + 2 * P;
+  const double* snom_w = snom + 2 * T;
+  const double* sref = snom_w + 2 * T;
+
+  const double umin0 = sp[28], umin1 = sp[29], umax0 = sp[30], umax1 = sp[31];
+  double ps0[16], ps1[16];
+  const double* rk = raw + (k * P) * 2;
+  for (int j = 0; j < P; ++j) {
+    ps0[j] = clip_f(scenter[j * 2] + rk[j * 2], umin0, umax0);
+    ps1[j] = clip_f(scenter[j * 2 + 1] + rk[j * 2 + 1], umin1, umax1);
+  }
+
+  const double adt = sp[0], dt = sp[7], ax_max = sp[8], delta_max = sp[9], a = sp[10], b = sp[11], m = sp[12], I = sp[13];
+  double X = sx0[0], Y = sx0[1], yaw = sx0[2], vx0 = sx0[3], vy = sx0[4], r = sx0[5];
+  double act0 = sa0[0], act1 = sa0[1], c = 0.0, corr = 0.0;
+  for (int t = 0; t < T; ++t) {
+    const double* mt = sM + t * P;
+    double u0 = 0.0, u1 = 0.0;
+    for (int j = 0; j < P; ++j) {
+      const double w = mt[j];
+      u0 = u0 + w * ps0[j];
+      u1 = u1 + w * ps1[j];
+    }
+    u0 = clip_f(u0, umin0, umax0);
+    u1 = clip_f(u1, umin1, umax1);
+    corr = corr + ((u0 - snom[t * 2]) * snom_w[t * 2] + (u1 - snom[t * 2 + 1]) * snom_w[t * 2 + 1]);
+    // input lifting (KMPPIController._rollout_cost)
+    act0 = clip_f(act0 + adt * u0, sp[1], sp[3]);
+    act1 = clip_f(act1 + adt * u1, sp[2], sp[4]);
+    c = c + (u0 * u0 * sp[5] + u1 * u1 * sp[6]);
+    // BicycleModel.step
+    const double vx = fmax(vx0, 0.5);
+    const double ax = clip_f(act0, -ax_max, ax_max), delta = clip_f(act1, -delta_max, delta_max);
+    const double alpha_f = delta - atan2(vy + a * r, vx);
+    const double alpha_r = -atan2(vy - b * r, vx);
+    const double Fy_f = 2.0 * sp[14] * pac_f(alpha_f, sp[16], sp[17], sp[18], sp[19]);
+    const double Fy_r = 2.0 * sp[15] * pac_f(alpha_r, sp[16], sp[17], sp[18], sp[19]);
+    const double Fx = m * ax;
+    const double cd = cos(delta), sd = sin(delta);
+    const double vx_dot = (Fx - Fy_f * sd + m * vy * r) / m;
+    const double vy_dot = (Fy_f * cd + Fy_r - m * vx * r) / m;
+    const double r_dot = (a * Fy_f * cd - b * Fy_r) / I;
+    const double cy = cos(yaw), sy = sin(yaw);
+    const double x_dot = vx * cy - vy * sy;
+    const double y_dot = vx * sy + vy * cy;
+    X = X + dt * x_dot;
+    Y = Y + dt * y_dot;
+    const double yw = yaw + dt * r;
+    yaw = atan2(sin(yw), cos(yw));
+    vx0 = fmax(vx + dt * vx_dot, 0.0);
+    vy = vy + dt * vy_dot;
+    r = r + dt * r_dot;
+    if (record) { xy[(k * T + t) * 2] = X; xy[(k * T + t) * 2 + 1] = Y; }
+    // time_cost (build_kmppi)
+    const double* rf = sref + t * 6;
+    const double d2 = yaw - rf[2];
+    const double e0 = X - rf[0], e1 = Y - rf[1], e2 = atan2(sin(d2), cos(d2)), e3 = vx0 - rf[3], e4 = vy - rf[4], e5 = r - rf[5];
+    const double sq = e0 * e0 * sp[20] + e1 * e1 * sp[21] + e2 * e2 * sp[22] + e3 * e3 * sp[23] + e4 * e4 * sp[24] + e5 * e5 * sp[25];
+    c = c + (sq + (act0 * act0 * sp[26] + act1 * act1 * sp[27]));
+  }
+  cost[k] = c + corr;
+}
+"""
+
 _cp = None
 _why = None
 
@@ -100,9 +190,17 @@ def available():
     return True, name.decode() if isinstance(name, bytes) else name
 
 
+def _pinned_array(cp, shape, dtype=np.float64):
+    n = int(np.prod(shape))
+    nbytes = n * np.dtype(dtype).itemsize
+    mem = cp.cuda.alloc_pinned_memory(nbytes)
+    arr = np.frombuffer(mem, dtype=dtype, count=n).reshape(shape)
+    return mem, arr
+
+
 class GPURollout:
     """替换 ctrl._rollout_cost（及 _compute_total_cost_batch / _sample_perturbed_sequences）：
-    采样、RBF 插值、噪声修正和推演全部留在 GPU 固定缓冲里，避免每步拷贝 1 MB 序列。"""
+    RBF 插值、限幅、噪声修正与推演全部融合到单个 CUDA 核，配合锁页缓冲一次打包传输。"""
 
     def __init__(self, ctrl, model, cfg, reference_box, recorder=None):
         ok, why = available()
@@ -115,10 +213,12 @@ class GPURollout:
         pv = model.p
         prm = [ctrl.action_dt, *ctrl.actual_action_min, *ctrl.actual_action_max, *ctrl.rate_weight,
                model.dt, model.ax_max, model.delta_max, pv.a, pv.b, pv.m, pv.I, pv.front_lateral_scale,
-               pv.rear_lateral_scale, pv.pac_By, pv.pac_Cy, pv.pac_Dy, pv.pac_Ey, *cfg.Qdiag, *cfg.Rdiag]
-        assert len(prm) == 28, len(prm)
+               pv.rear_lateral_scale, pv.pac_By, pv.pac_Cy, pv.pac_Dy, pv.pac_Ey, *cfg.Qdiag, *cfg.Rdiag,
+               *ctrl.optimizer_min, *ctrl.optimizer_max]
+        assert len(prm) == 32, len(prm)
         self.p = cp.asarray(np.asarray(prm, dtype=np.float64))
         self.kernel = cp.RawKernel(_KERNEL, "rollout", options=("--fmad=false",))
+        self.fused_kernel = cp.RawKernel(_FUSED_KERNEL, "rollout_fused", options=("--fmad=false",))
         K, T, P, nu = ctrl.K, ctrl.T, ctrl.P, ctrl.nu
         self.cost = cp.empty(K, dtype=np.float64)
         self.xy = cp.empty((K, T, 2), dtype=np.float64)
@@ -127,15 +227,18 @@ class GPURollout:
         self.d_a0 = cp.empty(2, dtype=np.float64)
         self.d_ref = cp.empty((T, 6), dtype=np.float64)
         self.d_M = cp.asarray(np.ascontiguousarray(ctrl.interpolation_matrix, dtype=np.float64))
-        self.d_umin = cp.asarray(np.asarray(ctrl.optimizer_min, dtype=np.float64))
-        self.d_umax = cp.asarray(np.asarray(ctrl.optimizer_max, dtype=np.float64))
-        self.d_center = cp.empty((1, P, nu), dtype=np.float64)
-        self.d_nom = cp.empty((1, T, nu), dtype=np.float64)
-        self.d_nom_w = cp.empty(T * nu, dtype=np.float64)
+        step_len = 8 + 2 * P + 10 * T
+        self.d_step = cp.empty(step_len, dtype=np.float64)
+        # Keep references to pinned allocations so memory stays alive for the views.
+        self._pin_step, self.h_step = _pinned_array(cp, (step_len,))
+        self._pin_cost, self.h_cost = _pinned_array(cp, (K,))
+        self._pin_xy, self.h_xy = _pinned_array(cp, (K, T, 2))
+        self._sn_buf = np.empty((K, P, nu), dtype=np.float64)
         self._d_raw_src = None
         self.d_raw = None
         ctrl._sample_perturbed_sequences = self._sample
-        self._can_fuse = bool(ctrl.reuse_antithetic_samples and ctrl.is_diagonal_sigma)
+        self._can_fuse = bool(ctrl.reuse_antithetic_samples and ctrl.is_diagonal_sigma
+                              and nu == 2 and P <= 16 and T <= 64)
         if not self._can_fuse:
             self.compute_total_cost_batch = None
 
@@ -159,38 +262,45 @@ class GPURollout:
         return perturbed_sequence, support_noise, sequence_noise
 
     def compute_total_cost_batch(self):
-        cp, c = self.cp, self.ctrl
-        K, T = c.K, c.T
+        c = self.ctrl
+        K, T, P = c.K, c.T, c.P
         raw_cpu = self._ensure_raw()
-        center_cpu = c.support_values.reshape(1, c.P, c.nu)
-        support_noise = np.clip(center_cpu + raw_cpu, c.optimizer_min, c.optimizer_max) - center_cpu
+        center_cpu = c.support_values.reshape(1, P, 2)
 
-        self.d_center.set(np.ascontiguousarray(center_cpu, dtype=np.float64))
-        self.d_nom.set(np.ascontiguousarray(c.nominal_sequence.reshape(1, T, c.nu), dtype=np.float64))
-        nom_w = (c.lambda_ * c.nominal_sequence * c._inv_var_diag.reshape(1, -1)).ravel()
-        self.d_nom_w.set(np.ascontiguousarray(nom_w, dtype=np.float64))
-        self.d_x0.set(np.asarray(c.current_state, dtype=np.float64))
-        self.d_a0.set(np.asarray(c.applied_action, dtype=np.float64))
-        self.d_ref.set(np.ascontiguousarray(self.box.val[:T], dtype=np.float64))
-
-        d_ps = cp.clip(self.d_center + self.d_raw, self.d_umin, self.d_umax)
-        cp.matmul(self.d_M, d_ps, out=self.d_seq)
-        cp.clip(self.d_seq, self.d_umin, self.d_umax, out=self.d_seq)
-        d_corr = (self.d_seq - self.d_nom).reshape(K, -1) @ self.d_nom_w
+        # Pack all per-call inputs (x0, a0, center, nom, nom_w, ref) into one pinned 2.8 KB H2D transfer.
+        hs = self.h_step
+        hs[0:6] = c.current_state
+        hs[6:8] = c.applied_action
+        i1 = 8 + 2 * P
+        i2 = i1 + 2 * T
+        i3 = i2 + 2 * T
+        hs[8:i1] = c.support_values.ravel()
+        hs[i1:i2] = c.nominal_sequence.ravel()
+        hs[i2:i3] = (c.lambda_ * c.nominal_sequence * c._inv_var_diag.reshape(1, -1)).ravel()
+        hs[i3:] = self.box.val[:T].ravel()
+        self.d_step.set(hs)
 
         record = bool(self.rec is not None and self.rec.on)
         threads = 128
-        self.kernel(((K + threads - 1) // threads,), (threads,),
-                    (self.d_seq, self.d_x0, self.d_a0, self.d_ref, self.p,
-                     self.cost, self.xy, np.int32(K), np.int32(T), np.int32(record)))
-        total_cost = cp.asnumpy(self.cost + d_corr)
+        self.fused_kernel(((K + threads - 1) // threads,), (threads,),
+                          (self.d_raw, self.d_M, self.d_step, self.p,
+                           self.cost, self.xy, np.int32(K), np.int32(T), np.int32(P), np.int32(record)))
+
+        # Overlap CPU support_noise calculation with GPU kernel execution before D2H sync.
+        np.add(center_cpu, raw_cpu, out=self._sn_buf)
+        np.clip(self._sn_buf, c.optimizer_min, c.optimizer_max, out=self._sn_buf)
+        np.subtract(self._sn_buf, center_cpu, out=self._sn_buf)
+
+        self.cost.get(out=self.h_cost)
+        total_cost = self.h_cost.copy()
         if record:
-            xy = cp.asnumpy(self.xy)
+            self.xy.get(out=self.h_xy)
+            xy = self.h_xy.copy()
             self.rec.xy = [xy[:, t, :] for t in range(T)]
-        return total_cost, support_noise
+        return total_cost, self._sn_buf
 
     def __call__(self, perturbed_sequence):
-        cp, c = self.cp, self.ctrl
+        c = self.ctrl
         K, T = c.K, c.T
         record = bool(self.rec is not None and self.rec.on)
         self.d_seq.set(np.ascontiguousarray(perturbed_sequence, dtype=np.float64))
@@ -202,6 +312,8 @@ class GPURollout:
                     (self.d_seq, self.d_x0, self.d_a0, self.d_ref, self.p,
                      self.cost, self.xy, np.int32(K), np.int32(T), np.int32(record)))
         if record:
-            xy = cp.asnumpy(self.xy)
+            self.xy.get(out=self.h_xy)
+            xy = self.h_xy.copy()
             self.rec.xy = [xy[:, t, :] for t in range(T)]
-        return cp.asnumpy(self.cost)
+        self.cost.get(out=self.h_cost)
+        return self.h_cost.copy()

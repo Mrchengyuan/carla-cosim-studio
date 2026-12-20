@@ -204,24 +204,40 @@ class JsonLines:
 
     def __init__(self, sock):
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.sock, self._buf = sock, b""
+        self.sock = sock
+        self._buf = bytearray()
+        self._last_timeout = object()
 
     def send(self, msg):
         # NaN / inf are no JSON: null (the backend reads null back as nan).
-        self.sock.sendall((json.dumps(json_safe(msg), ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
+        payload = json.dumps(json_safe(msg), ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
+        self.sock.sendall(payload.encode("utf-8"))
 
     def recv(self, timeout=None):
         """The next message; None when the other end closed. socket.timeout
         when none is complete within timeout s (what came so far is kept)."""
-        end = None if timeout is None else time.monotonic() + timeout
-        while b"\n" not in self._buf:
-            left = None if end is None else end - time.monotonic()
-            if left is not None and left <= 0:
-                raise socket.timeout("timed out")
-            self.sock.settimeout(left)
-            chunk = self.sock.recv(65536)
-            if not chunk:
-                return None
-            self._buf += chunk
-        line, self._buf = self._buf.split(b"\n", 1)
+        buf = self._buf
+        nl = buf.find(b"\n")
+        if nl < 0:
+            end = None if timeout is None else time.monotonic() + timeout
+            sock = self.sock
+            while nl < 0:
+                if end is None:
+                    if self._last_timeout is not None:
+                        sock.settimeout(None)
+                        self._last_timeout = None
+                else:
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        raise socket.timeout("timed out")
+                    sock.settimeout(left)
+                    self._last_timeout = left
+                chunk = sock.recv(65536)
+                if not chunk:
+                    return None
+                start = len(buf)
+                buf.extend(chunk)
+                nl = buf.find(b"\n", start)
+        line = bytes(buf[:nl])
+        del buf[:nl + 1]
         return json.loads(line.decode("utf-8"))

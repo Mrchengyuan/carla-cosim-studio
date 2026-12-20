@@ -63,6 +63,9 @@ class ChronoBMWPlant:
         car.SetTireStepSize(self.pc.tire_step_size)
         car.SetInitWheelAngVel([init_speed / self.pc.wheel_radius] * 4)
         car.Initialize()
+        # Single-threaded solver avoids OpenMP barrier spin on a ~20-body vehicle.
+        if hasattr(car.GetSystem(), "SetNumThreads"):
+            car.GetSystem().SetNumThreads(1, 1, 1)
         # SetInitFwdVel 只给车身设速度; 把所有刚体的平动速度都设成初速度, 避免第一步动量平均掉速
         v_init = chrono.ChVector3d(init_speed * math.cos(init_yaw), init_speed * math.sin(init_yaw), 0.0)
         for b in car.GetSystem().GetBodies():
@@ -79,24 +82,34 @@ class ChronoBMWPlant:
             car.SetSteeringVisualizationType(chrono.VisualizationType_NONE)
             car.SetWheelVisualizationType(chrono.VisualizationType_NONE)
             car.SetTireVisualizationType(chrono.VisualizationType_NONE)
-        car.GetSystem().SetCollisionSystemType(chrono.ChCollisionSystem.Type_BULLET)
+            if hasattr(car, "SetChassisCollisionType") and hasattr(veh, "CollisionType_NONE"):
+                car.SetChassisCollisionType(veh.CollisionType_NONE)
         self.car = car
         self.vehicle = car.GetVehicle()
         self.system = car.GetSystem()
         self.body = self.vehicle.GetChassisBody()
         self.mass = float(self.vehicle.GetMass())
+        self._torque_scale = -self.mass * self.pc.wheel_radius / 4.0
 
         # ---------------- 地面 ----------------
-        self.terrain = veh.RigidTerrain(self.system)
-        mat = chrono.ChContactMaterialNSC()
-        mat.SetFriction(self.pc.friction)
-        mat.SetRestitution(0.01)
-        size = 4.0 * cfg.R_traj + 400.0
-        self.patch = self.terrain.AddPatch(mat, chrono.CSYSNORM, size, size)
-        if self.vis_enabled:
-            self.patch.SetTexture(veh.GetVehicleDataFile("terrain/textures/tile4.jpg"), size / 4, size / 4)
-            self.patch.SetColor(chrono.ChColor(0.8, 0.8, 0.5))
-        self.terrain.Initialize()
+        # Headless runs use analytical FlatTerrain (z=0, normal=+z, mu=friction):
+        # TMeasy tires query height/normal/friction in O(1) without Bullet broadphase.
+        self._flat_terrain = (not self.vis_enabled) and hasattr(veh, "FlatTerrain")
+        if self._flat_terrain:
+            self.terrain = veh.FlatTerrain(0.0, self.pc.friction)
+            self.patch = None
+        else:
+            self.system.SetCollisionSystemType(chrono.ChCollisionSystem.Type_BULLET)
+            self.terrain = veh.RigidTerrain(self.system)
+            mat = chrono.ChContactMaterialNSC()
+            mat.SetFriction(self.pc.friction)
+            mat.SetRestitution(0.01)
+            size = 4.0 * cfg.R_traj + 400.0
+            self.patch = self.terrain.AddPatch(mat, chrono.CSYSNORM, size, size)
+            if self.vis_enabled:
+                self.patch.SetTexture(veh.GetVehicleDataFile("terrain/textures/tile4.jpg"), size / 4, size / 4)
+                self.patch.SetColor(chrono.ChColor(0.8, 0.8, 0.5))
+            self.terrain.Initialize()
 
         # ---------------- 命令适配 ----------------
         self.sides = (veh.LEFT, veh.RIGHT)
@@ -143,18 +156,18 @@ class ChronoBMWPlant:
         else:
             mag_d = abs(delta)
             if mag_d <= self._steer_delta[-1]:
-                mag = np.interp(mag_d, self._steer_delta, self._steer_u)
+                mag = float(np.interp(mag_d, self._steer_delta, self._steer_u))
             else:  # 超出标定表: 用表末段斜率线性外推
                 slope = (self._steer_u[-1] - self._steer_u[-2]) / max(self._steer_delta[-1] - self._steer_delta[-2], 1e-6)
                 mag = self._steer_u[-1] + slope * (mag_d - self._steer_delta[-1])
             u = math.copysign(mag, delta)
-        return float(np.clip(u, -1.0, 1.0))
+        return -1.0 if u < -1.0 else (1.0 if u > 1.0 else float(u))
 
     def _apply_command(self, ax: float, delta: float):
         di = self.driver_inputs
         di.m_steering = self._steer_input_from_delta(delta)
         if self.pc.drive_mode == "torque":
-            torque = -(ax * self.pc.accel_gain + self.pc.rolling_comp) * self.mass * self.pc.wheel_radius / 4.0
+            torque = (ax * self.pc.accel_gain + self.pc.rolling_comp) * self._torque_scale
             for _, _, shaft in self.axle_shafts:
                 shaft.SetAppliedLoad(torque)
             di.m_throttle = 0.0
@@ -163,10 +176,11 @@ class ChronoBMWPlant:
             # throttle 模式: 由 ax 积分出目标速度, PI 环跟踪
             self._v_target += ax * self.step_size
             err = self._v_target - self.vehicle.GetSpeed()
-            self._speed_int = float(np.clip(self._speed_int + err * self.step_size, -5.0, 5.0))
+            si = self._speed_int + err * self.step_size
+            self._speed_int = -5.0 if si < -5.0 else (5.0 if si > 5.0 else si)
             u = 0.4 * err + 0.1 * self._speed_int
-            di.m_throttle = float(np.clip(u, 0.0, 1.0))
-            di.m_braking = float(np.clip(-u, 0.0, 1.0))
+            di.m_throttle = 0.0 if u < 0.0 else (1.0 if u > 1.0 else u)
+            di.m_braking = 0.0 if -u < 0.0 else (1.0 if -u > 1.0 else -u)
 
     def _advance_one(self):
         t = self.system.GetChTime()
@@ -179,15 +193,32 @@ class ChronoBMWPlant:
                 self.vis.Render()
                 self.vis.EndScene()
             self.vis.Synchronize(t, self.driver_inputs)
-        self.terrain.Synchronize(t)
+        if not self._flat_terrain:
+            self.terrain.Synchronize(t)
         self.car.Synchronize(t, self.driver_inputs, self.terrain)
-        self.terrain.Advance(self.step_size)
+        if not self._flat_terrain:
+            self.terrain.Advance(self.step_size)
         self.car.Advance(self.step_size)
         if self.vis is not None:
             self.vis.Advance(self.step_size)
 
+    def _advance_n(self, n: int):
+        if self.vis is None and self._flat_terrain:
+            get_t = self.system.GetChTime
+            sync = self.car.Synchronize
+            adv = self.car.Advance
+            di = self.driver_inputs
+            terrain = self.terrain
+            h = self.step_size
+            for _ in range(n):
+                sync(get_t(), di, terrain)
+                adv(h)
+        else:
+            for _ in range(n):
+                self._advance_one()
+
     def draw_path(self):
-        if self.vis is None or self._path_xy is None:
+        if self.vis is None or self._path_xy is None or self.patch is None:
             return
         pts = chrono.vector_ChVector3d()
         for x, y in self._path_xy:
@@ -205,11 +236,35 @@ class ChronoBMWPlant:
         """起步稳定: 直线匀速行驶 duration 秒, 让悬架/轮胎载荷收敛。结束时刻定义参考原点与 t=0。"""
         duration = self.pc.settle_time if duration is None else duration
         n = int(round(duration / self.step_size))
-        for _ in range(n):
-            v = self.vehicle.GetSpeed()
-            ax = float(np.clip(1.0 * (self.init_speed - v), -self.cfg.ax_max, self.cfg.ax_max))
-            self._apply_command(ax, 0.0)
-            self._advance_one()
+        ax_max = self.cfg.ax_max
+        v_init = self.init_speed
+        get_speed = self.vehicle.GetSpeed
+        apply_cmd = self._apply_command
+        if self.vis is None and self._flat_terrain:
+            get_t = self.system.GetChTime
+            sync = self.car.Synchronize
+            adv = self.car.Advance
+            di = self.driver_inputs
+            terrain = self.terrain
+            h = self.step_size
+            for _ in range(n):
+                ax = v_init - get_speed()
+                if ax > ax_max:
+                    ax = ax_max
+                elif ax < -ax_max:
+                    ax = -ax_max
+                apply_cmd(ax, 0.0)
+                sync(get_t(), di, terrain)
+                adv(h)
+        else:
+            for _ in range(n):
+                ax = v_init - get_speed()
+                if ax > ax_max:
+                    ax = ax_max
+                elif ax < -ax_max:
+                    ax = -ax_max
+                apply_cmd(ax, 0.0)
+                self._advance_one()
         p = self.body.GetPos()
         self.origin = np.array([p.x, p.y, 0.0])
         self.z0 = float(p.z)
@@ -230,8 +285,7 @@ class ChronoBMWPlant:
     def step(self, ax: float, delta: float) -> np.ndarray:
         self.last_cmd = (float(ax), float(delta))
         self._apply_command(float(ax), float(delta))
-        for _ in range(self.n_inner):
-            self._advance_one()
+        self._advance_n(self.n_inner)
         self.time += self.dt
         return self.get_state()
 

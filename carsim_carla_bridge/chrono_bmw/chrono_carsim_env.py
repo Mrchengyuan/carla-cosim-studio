@@ -69,6 +69,8 @@ class ChronoCarSimEnv:
 
     # ------------------------------------------------------------------ CarSimEnv
     def reset(self):
+        if self.plant is not None:
+            self.plant.close()
         cfg = KMPPIConfig(plant="chrono")
         cfg.chrono.load_identified()
         cfg.R_traj = (2.0 * TERRAIN_HALF - 400.0) / 4.0  # chrono_plant: ground size 4 * R_traj + 400
@@ -79,6 +81,7 @@ class ChronoCarSimEnv:
         fx, fy = self._front_axle_xy()
         self._origin = (fx, fy)
         self._yaw0 = _cardan_zyx(p.body.GetRot())[2]
+        self._c0, self._s0 = math.cos(self._yaw0), math.sin(self._yaw0)
         self._yaw = 0.0
         self._last_yaw = self._yaw0
         self._jnc0 = [self._spindle_z(a, s) for a, s in self._sides]
@@ -89,15 +92,17 @@ class ChronoCarSimEnv:
         return self._exports()
 
     def control_step(self, action, inner_steps):
-        ax, delta = (list(action) + [0.0, 0.0])[:2]
-        self._ax = float(ax)
+        ax = float(action[0]) if len(action) > 0 else 0.0
+        delta = float(action[1]) if len(action) > 1 else 0.0
+        n = int(inner_steps)
+        self._ax = ax
         p = self.plant
-        p.last_cmd = (float(ax), float(delta))
-        p._apply_command(float(ax), float(delta))  # zero-order hold for the frame, as plant.step does per period
-        for _ in range(int(inner_steps)):
-            p._advance_one()
-        p.time += int(inner_steps) * STEP
-        self.t_current += int(inner_steps) * STEP
+        p.last_cmd = (ax, delta)
+        p._apply_command(ax, delta)  # zero-order hold for the frame, as plant.step does per period
+        p._advance_n(n)
+        dt_total = n * STEP
+        p.time += dt_total
+        self.t_current += dt_total
         self.done = self.t_current >= self.t_stop - 1e-9
         return self._exports(), 0.0, self.done, {"return_code": 0}
 
@@ -120,46 +125,58 @@ class ChronoCarSimEnv:
         d = self.plant.vehicle.GetSpindlePos(axle, side) - body.GetPos()
         return body.GetRot().RotateBack(d).z
 
-    def _wheel_angle(self, side):
+    def _wheel_angle(self, side, qc=None):
         """A front road wheel's steer angle, rad, left + (chrono_plant.front_wheel_angle for one wheel)."""
-        qc = self.plant.body.GetRot().GetConjugate()
+        if qc is None:
+            qc = self.plant.body.GetRot().GetConjugate()
         y = (qc * self.plant.vehicle.GetSpindleRot(0, side)).GetAxisY()
         return math.atan2(-y.x, y.y)
 
     def _exports(self):
         p = self.plant
         body, v = p.body, p.vehicle
+        pc = body.GetPos()
         q = body.GetRot()
+        qc = q.GetConjugate()
         roll, pitch, yaw = _cardan_zyx(q)
         self._yaw += math.atan2(math.sin(yaw - self._last_yaw), math.cos(yaw - self._last_yaw))  # unwrapped
         self._last_yaw = yaw
-        fx, fy = self._front_axle_xy()
-        c0, s0 = math.cos(self._yaw0), math.sin(self._yaw0)
+        sp_fl = v.GetSpindlePos(0, veh.LEFT)
+        sp_fr = v.GetSpindlePos(0, veh.RIGHT)
+        sp_rl = v.GetSpindlePos(1, veh.LEFT)
+        sp_rr = v.GetSpindlePos(1, veh.RIGHT)
+        fx, fy = 0.5 * (sp_fl.x + sp_fr.x), 0.5 * (sp_fl.y + sp_fr.y)
         dx, dy = fx - self._origin[0], fy - self._origin[1]
-        X, Y = c0 * dx + s0 * dy, -s0 * dx + c0 * dy
+        X, Y = self._c0 * dx + self._s0 * dy, -self._s0 * dx + self._c0 * dy
         # The front axle centre's velocity: the body's at its CG plus omega x (front axle - CG).
-        pc = body.GetPos()
         w = body.GetAngVelParent()
-        rf = np.array([fx - pc.x, fy - pc.y, 0.0])
-        vw = np.array([body.GetPosDt().x, body.GetPosDt().y, body.GetPosDt().z]) + np.cross([w.x, w.y, w.z], rf)
-        vloc = q.RotateBack(chrono.ChVector3d(*vw))
+        vp = body.GetPosDt()
+        rfx, rfy = fx - pc.x, fy - pc.y
+        vloc = q.RotateBack(chrono.ChVector3d(
+            vp.x - w.z * rfy,
+            vp.y + w.z * rfx,
+            vp.z + w.x * rfy - w.y * rfx,
+        ))
         wl = body.GetAngVelLocal()
-        spin = {}
-        for (a, s), name in zip(self._sides, ("L1", "R1", "L2", "R2")):
-            spin[name] = -v.GetSpindleOmega(a, s) * 60.0 / (2 * math.pi)  # forward rolling is about -y
-        jnc = {name: (self._spindle_z(a, s) - z0) * 1000.0
-               for (a, s), name, z0 in zip(self._sides, ("L1", "R1", "L2", "R2"), self._jnc0)}
+        rpm_k = -60.0 / (2.0 * math.pi)
+        jnc_l1 = (q.RotateBack(sp_fl - pc).z - self._jnc0[0]) * 1000.0
+        jnc_r1 = (q.RotateBack(sp_fr - pc).z - self._jnc0[1]) * 1000.0
+        jnc_l2 = (q.RotateBack(sp_rl - pc).z - self._jnc0[2]) * 1000.0
+        jnc_r2 = (q.RotateBack(sp_rr - pc).z - self._jnc0[3]) * 1000.0
         vals = {
             "Xo": X, "Yo": Y, "Zo": 0.0,
             "Yaw": math.degrees(self._yaw), "Pitch": math.degrees(pitch), "Roll": math.degrees(roll),
             "Vx": vloc.x * 3.6, "Vy": vloc.y * 3.6,
             "AVx": math.degrees(wl.x), "AVy": math.degrees(wl.y), "AVz": math.degrees(wl.z),
             "Steer_SW": 0.0,
-            "Steer_L1": math.degrees(self._wheel_angle(veh.LEFT) - self._toe[0]),
-            "Steer_R1": math.degrees(self._wheel_angle(veh.RIGHT) - self._toe[1]),
+            "Steer_L1": math.degrees(self._wheel_angle(veh.LEFT, qc) - self._toe[0]),
+            "Steer_R1": math.degrees(self._wheel_angle(veh.RIGHT, qc) - self._toe[1]),
             "Steer_L2": 0.0, "Steer_R2": 0.0,
-            "AVy_L1": spin["L1"], "AVy_R1": spin["R1"], "AVy_L2": spin["L2"], "AVy_R2": spin["R2"],
+            "AVy_L1": v.GetSpindleOmega(0, veh.LEFT) * rpm_k,
+            "AVy_R1": v.GetSpindleOmega(0, veh.RIGHT) * rpm_k,
+            "AVy_L2": v.GetSpindleOmega(1, veh.LEFT) * rpm_k,
+            "AVy_R2": v.GetSpindleOmega(1, veh.RIGHT) * rpm_k,
             "Throttle": self._ax, "GearStat": 1.0,
-            "Jnc_L1": jnc["L1"], "Jnc_R1": jnc["R1"], "Jnc_L2": jnc["L2"], "Jnc_R2": jnc["R2"],
+            "Jnc_L1": jnc_l1, "Jnc_R1": jnc_r1, "Jnc_L2": jnc_l2, "Jnc_R2": jnc_r2,
         }
         return tuple(float(vals.get(n, 0.0)) * self._unit.get(n, 1.0) for n in self.export_names)

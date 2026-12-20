@@ -104,10 +104,13 @@ class CoSimEnv(gym.Env):
             self.world = self.client.load_world(map_name)
         self._world_settings = self.world.get_settings()   # close() 放回去
         cmap = self.world.get_map()
+        self._spawn_points = cmap.get_spawn_points()
         if spawn_index is None:
             found = scenariomod.find_start(cmap)
             spawn_index = found["index"] if found else 0
         self.spawn_index = int(spawn_index)
+        self._bp = self.world.get_blueprint_library().find(d["carla"]["vehicle"])
+        self._bp.set_attribute("role_name", "hero")
         self._names = list(d["carsim"]["export_names"])
         low, high = np.asarray(action_low, dtype=np.float32), np.asarray(action_high, dtype=np.float32)
         self.action_space = spaces.Box(low, high, dtype=np.float32)
@@ -131,14 +134,14 @@ class CoSimEnv(gym.Env):
         check_run_config(d)
         check_run_files(d)
         w = self.world
-        pts = w.get_map().get_spawn_points()
-        anchor = pts[d["carla"]["spawn_index"] % len(pts)]
-        bp = w.get_blueprint_library().find(d["carla"]["vehicle"])
-        bp.set_attribute("role_name", "hero")
+        anchor = self._spawn_points[d["carla"]["spawn_index"] % len(self._spawn_points)]
+        bp = self._bp
         s = w.get_settings()
-        s.synchronous_mode, s.fixed_delta_seconds = True, d["sync"]["frame_dt"]
-        s.no_rendering_mode = self.no_render
-        w.apply_settings(s)
+        if (not s.synchronous_mode or s.fixed_delta_seconds != d["sync"]["frame_dt"]
+                or s.no_rendering_mode != self.no_render):
+            s.synchronous_mode, s.fixed_delta_seconds = True, d["sync"]["frame_dt"]
+            s.no_rendering_mode = self.no_render
+            w.apply_settings(s)
         w.tick()   # 客户端先收到一帧，get_actors() 才是真的
         vehicle = w.try_spawn_actor(bp, anchor)
         if vehicle is None:
@@ -154,8 +157,10 @@ class CoSimEnv(gym.Env):
         if vehicle is None:
             raise RuntimeError("出生点 %d 被别的车辆或物体占用，无法生成主车：换一个 spawn_index" % d["carla"]["spawn_index"])
         try:
-            for _ in range(30):   # 让车在 PhysX 里落稳，桥接读到的是静止的车
-                w.tick()
+            # 2 ticks suffice for Unreal to initialize actor/wheel transforms;
+            # CoSimSession immediately disables CARLA physics and drives pose from CarSim/Chrono.
+            w.tick()
+            w.tick()
             session = CoSimSession(w, vehicle, anchor, d)
             session.start()
             session.driver = self._driver

@@ -55,25 +55,40 @@ class MockCarSimEnv:
         throttle, brake, steer_sw = (list(action) + [0.0, 0.0, 0.0])[:3]
         self.throttle, self.steer_sw = throttle, steer_sw
         delta = math.radians(steer_sw / self.STEER_RATIO)  # + = left (ISO)
+        tan_d = math.tan(delta)
+        inv_wb = 1.0 / self.WHEELBASE
+        a_base = 3.0 * throttle - 8.0 * brake
         dt = self.t_step
+        v, x, y, psi = self.v, self.x, self.y, self.psi
+        ax, ay = self.ax, self.ay
+        roll, pitch = self.roll, self.pitch
+        prev_roll, prev_pitch = self.prev_roll, self.prev_pitch
+        cos, sin = math.cos, math.sin
         for _ in range(inner_steps):
-            a = 3.0 * throttle - 8.0 * brake - 0.02 * self.v
-            if self.v <= 0.0 and a < 0.0:
+            a = a_base - 0.02 * v
+            if v <= 0.0 and a < 0.0:
                 a = 0.0
-            self.v = max(0.0, self.v + a * dt)
-            r = self.v * math.tan(delta) / self.WHEELBASE
+            v = v + a * dt
+            if v < 0.0:
+                v = 0.0
+            r = v * tan_d * inv_wb
+            c, s = cos(psi), sin(psi)
             # Front axle: the rear axle's velocity (v along the body) plus yaw rate x wheelbase.
-            self.x += self.v * (math.cos(self.psi) - math.tan(delta) * math.sin(self.psi)) * dt
-            self.y += self.v * (math.sin(self.psi) + math.tan(delta) * math.cos(self.psi)) * dt
-            self.psi += r * dt
-            self.ax, self.ay = a, self.v * r
-            self.prev_roll, self.prev_pitch = self.roll, self.pitch
-            self.roll = 0.6 * self.ay      # deg; left turn -> body rolls right (+)
-            self.pitch = -0.4 * self.ax    # deg; braking -> nose down (+)
-            self.t_current += dt
+            x += v * (c - tan_d * s) * dt
+            y += v * (s + tan_d * c) * dt
+            psi += r * dt
+            ax, ay = a, v * r
+            prev_roll, prev_pitch = roll, pitch
+            roll = 0.6 * ay      # deg; left turn -> body rolls right (+)
+            pitch = -0.4 * ax    # deg; braking -> nose down (+)
+        self.v, self.x, self.y, self.psi = v, x, y, psi
+        self.ax, self.ay = ax, ay
+        self.roll, self.pitch = roll, pitch
+        self.prev_roll, self.prev_pitch = prev_roll, prev_pitch
+        self.t_current += dt * inner_steps
         # Ackermann: inner wheel steers more.
         if abs(delta) > 1e-6:
-            R = self.WHEELBASE / math.tan(abs(delta))
+            R = self.WHEELBASE / abs(tan_d)
             inner = math.atan(self.WHEELBASE / (R - self.TRACK / 2))
             outer = math.atan(self.WHEELBASE / (R + self.TRACK / 2))
             s = math.copysign(1.0, delta)
@@ -88,11 +103,12 @@ class MockCarSimEnv:
 
     def _exports(self):
         spin_rpm = self.v / self.WHEEL_RADIUS * 60.0 / (2 * math.pi)
-        yaw_rate = self.v * math.tan(math.radians(self.steer_sw / self.STEER_RATIO)) / self.WHEELBASE
+        tan_d = math.tan(math.radians(self.steer_sw / self.STEER_RATIO))
+        yaw_rate = self.v * tan_d / self.WHEELBASE
         vals = {
             "Xo": self.x, "Yo": self.y, "Zo": 0.0,
             "Yaw": math.degrees(self.psi), "Pitch": self.pitch, "Roll": self.roll,
-            "Vx": self.v * 3.6, "Vy": self.v * math.tan(math.radians(self.steer_sw / self.STEER_RATIO)) * 3.6,
+            "Vx": self.v * 3.6, "Vy": self.v * tan_d * 3.6,
             "AVx": 0.0, "AVy": 0.0, "AVz": math.degrees(yaw_rate),
             "Steer_SW": self.steer_sw,
             "Steer_L1": math.degrees(self.delta_l), "Steer_R1": math.degrees(self.delta_r),

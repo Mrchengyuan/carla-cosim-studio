@@ -185,6 +185,20 @@ class CarlaVehicleSync:
         self.wheel_radius_m = self._wheel_radii()
         self.wheel_angle = [0.0] * 4
         self._prev = None  # (time, position, R) for finite differences
+        ex = self.ex
+        self._has_steer = tuple(ex.has("Steer_" + s) for s in WHEEL_SUFFIXES)
+        self._has_avy = tuple(ex.has("AVy_" + s) for s in WHEEL_SUFFIXES)
+        self._has_jnc = all(ex.has("Jnc_" + s) for s in WHEEL_SUFFIXES)
+        self._has_vxvy = ex.has("Vx") and ex.has("Vy")
+        self._has_av = ex.has("AVx") and ex.has("AVy") and ex.has("AVz")
+        self._has_gear = ex.has("GearStat")
+        self._has_throttle = ex.has("Throttle")
+        self._has_steer_sw = ex.has("Steer_SW")
+        self._last_steer_sent = [0.0] * 4
+        try:
+            self._no_render = bool(world.get_settings().no_rendering_mode)
+        except Exception:
+            self._no_render = False
 
         auto = use_external_api is None
         self.external_api = hasattr(vehicle, "apply_external_state") if auto else bool(use_external_api)
@@ -234,42 +248,42 @@ class CarlaVehicleSync:
         velocity, angular = self._velocities(obs, R, actor_pos, sim_time)
 
         # Road-wheel steer: CarSim + = left, CARLA + = right.
-        steer = [-ex.angle(obs, "Steer_" + s) if ex.has("Steer_" + s) else 0.0 for s in WHEEL_SUFFIXES]
+        steer = [-ex.angle(obs, "Steer_" + s) if h else 0.0 for s, h in zip(WHEEL_SUFFIXES, self._has_steer)]
 
         # Wheel spin: integrate CarSim wheel speed (keeps slip visible);
         # fall back to rolling without slip.
         v_fwd = float(np.dot(velocity, R[:, 0]))
-        for i, s in enumerate(WHEEL_SUFFIXES):
-            if ex.has("AVy_" + s):
+        spin_sign_dt = self.cfg.WHEEL_SPIN_SIGN * dt
+        for i, (s, has_avy) in enumerate(zip(WHEEL_SUFFIXES, self._has_avy)):
+            if has_avy:
                 w_degs = ex.spin(obs, "AVy_" + s)
             else:
                 w_degs = math.degrees(v_fwd / self.wheel_radius_m[i])
-            self.wheel_angle[i] = (self.wheel_angle[i] + self.cfg.WHEEL_SPIN_SIGN * w_degs * dt) % 360.0
+            self.wheel_angle[i] = (self.wheel_angle[i] + spin_sign_dt * w_degs) % 360.0
 
         # Suspension travel: same sign as CarSim jounce and PhysX suspJounce
         # (+ = compression, wheel moves up towards the body).
-        suspension = [ex.jounce(obs, "Jnc_" + s) for s in WHEEL_SUFFIXES] \
-            if all(ex.has("Jnc_" + s) for s in WHEEL_SUFFIXES) else []
+        suspension = [ex.jounce(obs, "Jnc_" + s) for s in WHEEL_SUFFIXES] if self._has_jnc else []
 
-        gear = int(round(ex.raw(obs, "GearStat"))) if ex.has("GearStat") else 0
+        gear = int(round(ex.raw(obs, "GearStat"))) if self._has_gear else 0
         return SyncedState(
             transform=carla.Transform(
                 carla.Location(float(actor_pos[0]), float(actor_pos[1]), float(actor_pos[2])),
                 carla.Rotation(pitch=pitch, yaw=yaw, roll=roll)),
-            velocity=carla.Vector3D(*map(float, velocity)),
-            angular_velocity=carla.Vector3D(*map(float, angular)),
+            velocity=carla.Vector3D(float(velocity[0]), float(velocity[1]), float(velocity[2])),
+            angular_velocity=carla.Vector3D(float(angular[0]), float(angular[1]), float(angular[2])),
             wheel_steer=steer,
             wheel_rotation=list(self.wheel_angle),
             wheel_suspension=suspension,
-            throttle=ex.raw(obs, "Throttle") if ex.has("Throttle") else 0.0,
+            throttle=ex.raw(obs, "Throttle") if self._has_throttle else 0.0,
             steer=max(-1.0, min(1.0, -ex.angle(obs, "Steer_SW") / self.cfg.STEERING_WHEEL_MAX_DEG))
-            if ex.has("Steer_SW") else 0.0,
+            if self._has_steer_sw else 0.0,
             gear=gear,
         )
 
     def _velocities(self, obs, R, actor_pos, t):
         ex = self.ex
-        if all(ex.has(n) for n in ("Vx", "Vy")):
+        if self._has_vxvy:
             # CarSim Vx/Vy are body-frame; vertical speed is small, use 0.
             v_body = iso_to_carla_vector((ex.speed(obs, "Vx"), ex.speed(obs, "Vy"), 0.0))
             velocity = R @ v_body
@@ -278,7 +292,7 @@ class CarlaVehicleSync:
         else:
             velocity = np.zeros(3)
 
-        if all(ex.has(n) for n in ("AVx", "AVy", "AVz")):
+        if self._has_av:
             w_body = iso_to_carla_angular((ex.rate(obs, "AVx"), ex.rate(obs, "AVy"), ex.rate(obs, "AVz")))
             angular = R @ w_body
         elif self._prev is not None and t > self._prev[0]:
@@ -303,8 +317,12 @@ class CarlaVehicleSync:
         # Stock CARLA fallback: same visuals except suspension travel (no
         # Python API for wheel height), and get_velocity()/IMU read zero.
         v.set_transform(state.transform)
-        for loc, ang in zip(CARLA_WHEELS, state.wheel_steer):
-            v.set_wheel_steer_direction(loc, ang)
+        if self._no_render:
+            return
+        for i, (loc, ang) in enumerate(zip(CARLA_WHEELS, state.wheel_steer)):
+            if i < 2 or ang != 0.0 or self._last_steer_sent[i] != 0.0:
+                v.set_wheel_steer_direction(loc, ang)
+                self._last_steer_sent[i] = ang
         for loc, ang in zip(CARLA_WHEELS, state.wheel_rotation):
             v.set_wheel_pitch_angle(loc, ang)
 

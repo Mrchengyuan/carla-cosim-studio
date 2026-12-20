@@ -272,6 +272,20 @@ def draw_segments(lines, ref_pose):
     return out, (total if total > MAX_DRAW_SEGMENTS else 0)
 
 
+def _inprocess_chrono_ok(d):
+    """True when Chrono BMW can run directly in this Python (no subprocess/TCP IPC)."""
+    if os.environ.get("CHRONO_FORCE_SUBPROCESS"):
+        return False
+    py = (d.get("carsim") or {}).get("chrono_python", "") or os.environ.get("CHRONO_PYTHON", "")
+    if py:
+        try:
+            if os.path.realpath(py) != os.path.realpath(sys.executable):
+                return False
+        except OSError:
+            return False
+    return importlib.util.find_spec("pychrono") is not None
+
+
 def check_run_files(d):
     """The files a CarSim run needs, checked before the world changes (a
     start that fails later has already respawned the ego)."""
@@ -283,8 +297,9 @@ def check_run_files(d):
             raise ValueError("控制算法文件不存在：%s" % path)
     if d["carsim"]["mock"]:
         return
-    if d["carsim"].get("chrono"):  # the PyChrono BMW here: started now, before the world changes
-        chrono_local.link(d)
+    if d["carsim"].get("chrono"):  # the PyChrono BMW here: in-process when available, else local service
+        if not _inprocess_chrono_ok(d):
+            chrono_local.link(d)
         return
     if d["carsim"].get("remote"):  # the .sim and python_carsim_env are on the Windows computer: its service checks them
         carsim_remote.check(d)
@@ -299,6 +314,11 @@ def make_env(d):
     if c["mock"]:
         return mock_env(d)
     if c.get("chrono"):
+        if _inprocess_chrono_ok(d):
+            from chrono_bmw.chrono_carsim_env import ChronoCarSimEnv
+            dur = float(d["sync"]["duration"])
+            return ChronoCarSimEnv(c["export_names"], t_stop=dur + 1.0 if dur > 0 else 1e9, units=c["units"],
+                                   init_speed=float(c.get("chrono_init_speed", 20.0)))
         return carsim_remote.RemoteCarSimEnv(d, link=chrono_local.link(d))
     if c.get("remote"):
         return carsim_remote.RemoteCarSimEnv(d)

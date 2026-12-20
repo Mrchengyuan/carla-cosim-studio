@@ -33,21 +33,22 @@ static void ApplyAllThemes(bool dark, float scale) {
   ps.Colors[ImPlotCol_PlotBg] = p.plot_bg;
   ps.Colors[ImPlotCol_FrameBg] = ImVec4(0, 0, 0, 0);
   ps.Colors[ImPlotCol_PlotBorder] = p.card_border;
-  ps.Colors[ImPlotCol_LegendBg] = ImVec4(p.panel.x, p.panel.y, p.panel.z, 0.9f);
+  ps.Colors[ImPlotCol_LegendBg] = ImVec4(p.card.x, p.card.y, p.card.z, 0.92f);
   ps.Colors[ImPlotCol_LegendBorder] = p.card_border;
-  ps.Colors[ImPlotCol_AxisGrid] = ui::WithAlpha(p.text_dim, dark ? 0.16f : 0.22f);
+  ps.Colors[ImPlotCol_AxisGrid] = ui::WithAlpha(p.text_dim, dark ? 0.14f : 0.18f);
   ps.Colors[ImPlotCol_AxisText] = p.text_dim;
-  ps.Colors[ImPlotCol_TitleText] = p.text_dim;
-  // Channel colours used by every chart: blue, orange, green, violet.
+  ps.Colors[ImPlotCol_TitleText] = p.text;
+  // Channel colours used by every chart: cobalt, coral orange, emerald, violet, sky, rose.
   static int colormap = -1;
   if (colormap < 0) {
-    static const ImVec4 kSeries[] = {ImVec4(0.29f, 0.56f, 0.96f, 1), ImVec4(0.93f, 0.55f, 0.24f, 1),
-                                     ImVec4(0.39f, 0.72f, 0.42f, 1), ImVec4(0.66f, 0.49f, 0.90f, 1)};
-    colormap = ImPlot::AddColormap("Studio", kSeries, 4, false);
+    static const ImVec4 kSeries[] = {ImVec4(0.30f, 0.55f, 1.00f, 1), ImVec4(0.96f, 0.57f, 0.24f, 1),
+                                     ImVec4(0.24f, 0.84f, 0.55f, 1), ImVec4(0.65f, 0.48f, 0.96f, 1),
+                                     ImVec4(0.22f, 0.74f, 0.97f, 1), ImVec4(0.96f, 0.45f, 0.71f, 1)};
+    colormap = ImPlot::AddColormap("Studio", kSeries, 6, false);
   }
   ps.Colormap = colormap;
-  ps.PlotPadding = ImVec2(6, 6);
-  ps.LegendPadding = ImVec2(6, 4);
+  ps.PlotPadding = ImVec2(8, 8);
+  ps.LegendPadding = ImVec2(8, 5);
   ps.PlotDefaultSize = ImVec2(400, 150);
 }
 
@@ -111,8 +112,9 @@ int main(int argc_raw, char** argv_raw) {
   App& app = *app_ptr;
   app.Init(argc, argv);
   app.SetWakeCallback([] { glfwPostEmptyEvent(); });
-  ApplyAllThemes(app.DarkTheme(), scale);
-  ui::LoadFonts(scale, app.FontPathOverride());
+  const float init_scale = scale * app.UiScale();
+  ApplyAllThemes(app.DarkTheme(), init_scale);
+  ui::LoadFonts(init_scale, app.FontPathOverride());
 
   ImGui_ImplGlfw_InitForOpenGL(window, true);
   ImGui_ImplOpenGL3_Init("#version 130");
@@ -141,7 +143,16 @@ int main(int argc_raw, char** argv_raw) {
       glfwSetWindowShouldClose(window, GLFW_FALSE);
       app.AskQuit();
     }
-    if (app.ThemeChanged()) ApplyAllThemes(app.DarkTheme(), scale);
+    if (app.ScaleChanged()) {
+      const float eff = scale * app.UiScale();
+      ApplyAllThemes(app.DarkTheme(), eff);
+      ImGui_ImplOpenGL3_DestroyFontsTexture();
+      ImGui::GetIO().Fonts->Clear();
+      ui::LoadFonts(eff, app.FontPathOverride());
+      ImGui_ImplOpenGL3_CreateFontsTexture();
+    } else if (app.ThemeChanged()) {
+      ApplyAllThemes(app.DarkTheme(), scale * app.UiScale());
+    }
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     app.BeforeNewFrame();

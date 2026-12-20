@@ -70,10 +70,12 @@ bool Button(const char* icon, const char* text, Kind kind = Kind::Secondary, ImV
 // Secondary text that wraps at the panel edge instead of being cut off.
 void DimWrapped(const char* fmt, ...) IM_FMTARGS(1);
 bool IconButton(const char* icon, const char* tooltip, const char* id);
-// Flat toolbar button: coloured icon + label, frame only on hover.
-bool ToolButton(const char* icon, const char* label, const ImVec4& icon_color, const char* tooltip, float height);
+// Flat toolbar button: coloured icon + label, frame on hover (or tinted pill when prominent).
+bool ToolButton(const char* icon, const char* label, const ImVec4& icon_color, const char* tooltip, float height,
+                bool prominent = false);
 void ToolSeparator(float height);
 void Pill(const char* text, const ImVec4& color);
+bool Chip(const char* label, bool active, const ImVec4& color, const char* tooltip = nullptr);
 void StatusDot(const ImVec4& color);
 // Instrument readout: small caption, large monospace value, unit.
 void KpiTile(const char* label, const char* value, const char* unit, float width);

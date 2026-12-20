@@ -106,6 +106,8 @@ class App {
   std::string FontPathOverride() const { return font_path_; }
   bool DarkTheme() const { return dark_; }
   bool ThemeChanged() { bool c = theme_changed_; theme_changed_ = false; return c; }
+  float UiScale() const { return ui_scale_; }
+  bool ScaleChanged() { bool c = scale_changed_; scale_changed_ = false; return c; }
 
  private:
   // ---------------------------------------------------------- layout (ui_layout.cpp / ui_viewport.cpp / ui_bottom_tabs.cpp)
@@ -285,6 +287,8 @@ class App {
   double stop_since_ = -1;        // StopBackend asked the backend to exit at this time (< 0: not stopping)
   bool stop_asked_ = false, stop_termed_ = false;  // ... over the connection / SIGTERM sent
   bool dark_ = true, theme_changed_ = false;
+  float ui_scale_ = 1.0f;
+  bool scale_changed_ = false;
   int panel_ = kPanelConnect;
   std::string busy_;
   bool starting_ = false;         // cosim_start sent, reply not back yet
@@ -423,6 +427,7 @@ class App {
   SlidingVec h_t_, h_speed_, h_steer_fl_, h_steer_fr_, h_rt_, h_susp_[4], h_thr_, h_brk_, h_u3_;
   // The algorithm's self.debug values over time (a series per name, in the order they came; NaN: not given).
   std::vector<std::pair<std::string, SlidingVec>> h_dbg_;
+  std::set<std::string> dbg_hidden_;
   // The .sim's imports as the last telemetry had them: [油门, 制动, 方向盘] (the
   // default 3, and always with CARLA dynamics) or else shown as 导入 1 ... n.
   int n_imports_ = 3;
@@ -438,6 +443,8 @@ class App {
   int log_errors_ = 0;
   int log_count_warn_ = 0, log_count_err_ = 0, log_count_algo_ = 0, log_count_other_ = 0;
   int log_filter_ = 0;  // 0 all, 1 warnings + errors, 2 errors, 3 the control algorithm's own output
+  std::string log_search_;
+  double log_copied_at_ = -10.0;
 
   // window layout (sizes in pixels, set from the font size on the first frame)
   // Dockable panels (Dear ImGui docking): each region is a window the user can move,

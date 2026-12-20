@@ -35,40 +35,40 @@ void ApplyTheme(bool dark, float scale) {
   g_dark = dark;
   g_scale = scale;
   Palette& p = g_pal;
-  if (dark) {  // graphite, close to JetBrains / Unreal editor dark themes
-    p.bg = Hex(0x1E1F22);
-    p.panel = Hex(0x2B2D30);
-    p.card = Hex(0x26282B);
-    p.header = Hex(0x313337);
-    p.card_border = Hex(0x3C3F44);
-    p.field = Hex(0x1B1C1F);
-    p.text = Hex(0xDFE1E5);
-    p.text_dim = Hex(0x8E929B);
-    p.accent = Hex(0x3574F0);
-    p.accent_hover = Hex(0x4A85F5);
-    p.accent_active = Hex(0x2A62D1);
-    p.success = Hex(0x57A65F);
-    p.warning = Hex(0xD9A343);
-    p.danger = Hex(0xDB5C5C);
-    p.plot_bg = Hex(0x1B1C1F);
-    p.chrome = Hex(0x2B2D30);
-  } else {  // light, close to classic engineering tools
-    p.bg = Hex(0xEDEEF1);
-    p.panel = Hex(0xF7F8FA);
+  if (dark) {  // deep midnight slate: crisp elevation hierarchy for engineering tools
+    p.bg = Hex(0x11151C);
+    p.panel = Hex(0x171D27);
+    p.card = Hex(0x1E2533);
+    p.header = Hex(0x252E3F);
+    p.card_border = Hex(0x2E394E);
+    p.field = Hex(0x121721);
+    p.text = Hex(0xE6ECF5);
+    p.text_dim = Hex(0x8D9BB0);
+    p.accent = Hex(0x4C8DFF);
+    p.accent_hover = Hex(0x66A0FF);
+    p.accent_active = Hex(0x3674E6);
+    p.success = Hex(0x3DD68C);
+    p.warning = Hex(0xF5B942);
+    p.danger = Hex(0xF26368);
+    p.plot_bg = Hex(0x121721);
+    p.chrome = Hex(0x161B24);
+  } else {  // studio paper: clean cool daylight neutral with elevated white cards
+    p.bg = Hex(0xECF0F6);
+    p.panel = Hex(0xF4F7FB);
     p.card = Hex(0xFFFFFF);
-    p.header = Hex(0xF0F1F4);
-    p.card_border = Hex(0xD3D5DB);
+    p.header = Hex(0xEFF3F9);
+    p.card_border = Hex(0xD2DBE7);
     p.field = Hex(0xFFFFFF);
-    p.text = Hex(0x1F2023);
-    p.text_dim = Hex(0x6C707E);
-    p.accent = Hex(0x3574F0);
-    p.accent_hover = Hex(0x4A85F5);
-    p.accent_active = Hex(0x2A62D1);
-    p.success = Hex(0x3F8F48);
-    p.warning = Hex(0xB57A12);
-    p.danger = Hex(0xC94343);
-    p.plot_bg = Hex(0xFBFBFC);
-    p.chrome = Hex(0xF7F8FA);
+    p.text = Hex(0x182230);
+    p.text_dim = Hex(0x5E6C80);
+    p.accent = Hex(0x2563EB);
+    p.accent_hover = Hex(0x3B76F6);
+    p.accent_active = Hex(0x1D4ED8);
+    p.success = Hex(0x16A34A);
+    p.warning = Hex(0xD97706);
+    p.danger = Hex(0xDC2626);
+    p.plot_bg = Hex(0xFAFCFF);
+    p.chrome = Hex(0xF8FAFD);
   }
 
   ImGuiStyle& s = ImGui::GetStyle();
@@ -78,28 +78,28 @@ void ApplyTheme(bool dark, float scale) {
   c[ImGuiCol_TextDisabled] = p.text_dim;
   c[ImGuiCol_WindowBg] = p.bg;
   c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
-  c[ImGuiCol_PopupBg] = p.panel;
+  c[ImGuiCol_PopupBg] = p.card;
   c[ImGuiCol_Border] = p.card_border;
   c[ImGuiCol_BorderShadow] = ImVec4(0, 0, 0, 0);
   c[ImGuiCol_FrameBg] = p.field;
-  c[ImGuiCol_FrameBgHovered] = Mix(p.field, p.accent, 0.10f);
-  c[ImGuiCol_FrameBgActive] = Mix(p.field, p.accent, 0.18f);
+  c[ImGuiCol_FrameBgHovered] = Mix(p.field, p.accent, dark ? 0.14f : 0.08f);
+  c[ImGuiCol_FrameBgActive] = Mix(p.field, p.accent, dark ? 0.22f : 0.14f);
   c[ImGuiCol_TitleBg] = p.chrome;
   c[ImGuiCol_TitleBgActive] = p.chrome;
   c[ImGuiCol_MenuBarBg] = p.chrome;
   c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
-  c[ImGuiCol_ScrollbarGrab] = dark ? Hex(0x45484E) : Hex(0xC5C8CF);
-  c[ImGuiCol_ScrollbarGrabHovered] = dark ? Hex(0x55585F) : Hex(0xAEB2BA);
+  c[ImGuiCol_ScrollbarGrab] = dark ? Hex(0x364257) : Hex(0xC2CBD8);
+  c[ImGuiCol_ScrollbarGrabHovered] = dark ? Hex(0x475671) : Hex(0xA6B3C6);
   c[ImGuiCol_ScrollbarGrabActive] = p.accent;
   c[ImGuiCol_CheckMark] = p.accent;
   c[ImGuiCol_SliderGrab] = p.accent;
   c[ImGuiCol_SliderGrabActive] = p.accent_active;
-  c[ImGuiCol_Button] = dark ? Hex(0x393B40) : Hex(0xFFFFFF);
-  c[ImGuiCol_ButtonHovered] = dark ? Hex(0x43454B) : Hex(0xECEDF0);
-  c[ImGuiCol_ButtonActive] = dark ? Hex(0x4E5157) : Hex(0xDFE1E5);
-  c[ImGuiCol_Header] = WithAlpha(p.accent, dark ? 0.28f : 0.16f);
-  c[ImGuiCol_HeaderHovered] = WithAlpha(p.accent, dark ? 0.18f : 0.10f);
-  c[ImGuiCol_HeaderActive] = WithAlpha(p.accent, dark ? 0.36f : 0.22f);
+  c[ImGuiCol_Button] = dark ? Hex(0x283244) : Hex(0xFFFFFF);
+  c[ImGuiCol_ButtonHovered] = dark ? Hex(0x334056) : Hex(0xEDF2F8);
+  c[ImGuiCol_ButtonActive] = dark ? Hex(0x3E4D66) : Hex(0xE1E8F2);
+  c[ImGuiCol_Header] = WithAlpha(p.accent, dark ? 0.26f : 0.14f);
+  c[ImGuiCol_HeaderHovered] = WithAlpha(p.accent, dark ? 0.18f : 0.09f);
+  c[ImGuiCol_HeaderActive] = WithAlpha(p.accent, dark ? 0.34f : 0.20f);
   c[ImGuiCol_Separator] = p.card_border;
   c[ImGuiCol_SeparatorHovered] = p.accent;
   c[ImGuiCol_SeparatorActive] = p.accent;
@@ -110,43 +110,40 @@ void ApplyTheme(bool dark, float scale) {
   c[ImGuiCol_TabSelectedOverline] = p.accent;
   c[ImGuiCol_TabDimmed] = p.panel;
   c[ImGuiCol_TabDimmedSelected] = p.card;
-  c[ImGuiCol_TabDimmedSelectedOverline] = WithAlpha(p.accent, 0.5f);
+  c[ImGuiCol_TabDimmedSelectedOverline] = WithAlpha(p.accent, 0.45f);
   c[ImGuiCol_DockingPreview] = WithAlpha(p.accent, 0.45f);
   c[ImGuiCol_DockingEmptyBg] = p.bg;
-  c[ImGuiCol_Separator] = p.card_border;
-  c[ImGuiCol_SeparatorHovered] = p.accent;
-  c[ImGuiCol_SeparatorActive] = p.accent;
   c[ImGuiCol_TableHeaderBg] = p.header;
   c[ImGuiCol_TableBorderStrong] = p.card_border;
-  c[ImGuiCol_TableBorderLight] = Mix(p.card, p.card_border, 0.7f);
+  c[ImGuiCol_TableBorderLight] = Mix(p.card, p.card_border, 0.65f);
   c[ImGuiCol_TableRowBg] = ImVec4(0, 0, 0, 0);
-  c[ImGuiCol_TableRowBgAlt] = dark ? ImVec4(1, 1, 1, 0.022f) : ImVec4(0, 0, 0, 0.022f);
+  c[ImGuiCol_TableRowBgAlt] = dark ? ImVec4(1, 1, 1, 0.025f) : ImVec4(0, 0, 0, 0.024f);
   c[ImGuiCol_PlotLines] = p.accent;
   c[ImGuiCol_PlotHistogram] = p.accent;
   c[ImGuiCol_NavHighlight] = p.accent;
   c[ImGuiCol_TextSelectedBg] = WithAlpha(p.accent, 0.35f);
-  c[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.45f);
+  c[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, dark ? 0.55f : 0.35f);
 
-  s.WindowPadding = ImVec2(8, 8);
-  s.FramePadding = ImVec2(7, 4);
-  s.CellPadding = ImVec2(7, 4);
-  s.ItemSpacing = ImVec2(7, 6);
+  s.WindowPadding = ImVec2(10, 8);
+  s.FramePadding = ImVec2(8, 5);
+  s.CellPadding = ImVec2(8, 5);
+  s.ItemSpacing = ImVec2(8, 7);
   s.ItemInnerSpacing = ImVec2(6, 4);
   s.IndentSpacing = 16;
   s.ScrollbarSize = 10;
-  s.GrabMinSize = 9;
+  s.GrabMinSize = 10;
   s.WindowBorderSize = 0;
   s.ChildBorderSize = 1;
   s.PopupBorderSize = 1;
   s.FrameBorderSize = 1;
   s.TabBorderSize = 0;
-  s.WindowRounding = 3;
-  s.ChildRounding = 2;
-  s.FrameRounding = 2;
-  s.PopupRounding = 3;
-  s.ScrollbarRounding = 2;
-  s.GrabRounding = 2;
-  s.TabRounding = 2;
+  s.WindowRounding = 6;
+  s.ChildRounding = 6;
+  s.FrameRounding = 5;
+  s.PopupRounding = 6;
+  s.ScrollbarRounding = 4;
+  s.GrabRounding = 4;
+  s.TabRounding = 5;
   s.SeparatorTextBorderSize = 1;
   s.SelectableTextAlign = ImVec2(0, 0.5f);
   s.DockingSeparatorSize = 4;  // easy to grab between docked panels
@@ -165,37 +162,47 @@ void DimWrapped(const char* fmt, ...) {
 void BeginCard(const char* icon, const char* title, const char* id) {
   const Palette& p = g_pal;
   const float fs = ImGui::GetFontSize();
+  const float r = 7.0f * g_scale;
   ImGui::PushStyleColor(ImGuiCol_ChildBg, p.card);
   ImGui::PushStyleColor(ImGuiCol_Border, p.card_border);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12 * g_scale, 9 * g_scale));
+  ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, r);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * g_scale, 10 * g_scale));
   ImGui::BeginChild(id ? id : title, ImVec2(0, 0),
                     ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-  // Title bar across the full width of the section.
+  // Rounded title bar matching the card's top corners, with a subtle left accent bar.
   const ImVec2 wp = ImGui::GetWindowPos();
   const float w = ImGui::GetWindowWidth();
-  const float h = fs * 1.9f;
+  const float h = fs * 2.15f;
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled(ImVec2(wp.x + 1, wp.y + 1), ImVec2(wp.x + w - 1, wp.y + h), ImGui::GetColorU32(p.header));
+  dl->AddRectFilled(ImVec2(wp.x + 1, wp.y + 1), ImVec2(wp.x + w - 1, wp.y + h), ImGui::GetColorU32(p.header),
+                    std::max(1.0f, r - 1.0f), ImDrawFlags_RoundCornersTop);
+  dl->AddRectFilled(ImVec2(wp.x + 1, wp.y + h * 0.24f), ImVec2(wp.x + 1 + 3.0f * g_scale, wp.y + h * 0.76f),
+                    ImGui::GetColorU32(p.accent), 1.5f * g_scale);
   dl->AddLine(ImVec2(wp.x + 1, wp.y + h), ImVec2(wp.x + w - 1, wp.y + h), ImGui::GetColorU32(p.card_border));
   const float ty = wp.y + (h - fs) * 0.5f;
-  dl->AddText(ImVec2(wp.x + 12 * g_scale, ty), ImGui::GetColorU32(p.accent), icon);
+  dl->AddText(ImVec2(wp.x + 14 * g_scale, ty), ImGui::GetColorU32(p.accent), icon);
   ImFont* bold = g_fonts.bold ? g_fonts.bold : ImGui::GetFont();
-  dl->AddText(bold, fs, ImVec2(wp.x + 12 * g_scale + fs * 1.55f, ty), ImGui::GetColorU32(p.text), title);
-  ImGui::SetCursorPosY(h + 9 * g_scale);
+  dl->AddText(bold, fs, ImVec2(wp.x + 14 * g_scale + fs * 1.55f, ty), ImGui::GetColorU32(p.text), title);
+  ImGui::SetCursorPosY(h + 10 * g_scale);
 }
 
 void EndCard() {
+  ImGui::Dummy(ImVec2(0, 2 * g_scale));
   ImGui::EndChild();
-  ImGui::PopStyleVar();
+  ImGui::PopStyleVar(2);
   ImGui::PopStyleColor(2);
-  ImGui::Dummy(ImVec2(0, 3 * g_scale));
+  ImGui::Dummy(ImVec2(0, 4 * g_scale));
 }
 
 void PageHeader(const char* group, const char* icon, const char* title, const char* desc) {
   const Palette& p = g_pal;
+  const float fs = ImGui::GetFontSize();
   ImGui::PushStyleColor(ImGuiCol_Text, p.text_dim);
+  ImGui::SetWindowFontScale(0.90f);
   ImGui::Text("%s  " ICON_FA_ANGLE_RIGHT "  %s", group, title);
+  ImGui::SetWindowFontScale(1.0f);
   ImGui::PopStyleColor();
+  ImGui::Dummy(ImVec2(0, 1 * g_scale));
   if (g_fonts.title) ImGui::PushFont(g_fonts.title);
   ImGui::TextColored(p.accent, "%s", icon);
   ImGui::SameLine(0, ImGui::GetFontSize() * 0.5f);
@@ -204,9 +211,14 @@ void PageHeader(const char* group, const char* icon, const char* title, const ch
   ImGui::PushStyleColor(ImGuiCol_Text, p.text_dim);
   ImGui::TextWrapped("%s", desc);
   ImGui::PopStyleColor();
-  ImGui::Dummy(ImVec2(0, 2 * g_scale));
-  ImGui::Separator();
   ImGui::Dummy(ImVec2(0, 4 * g_scale));
+  const ImVec2 lp = ImGui::GetCursorScreenPos();
+  const float lw = ImGui::GetContentRegionAvail().x;
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddLine(lp, ImVec2(lp.x + lw, lp.y), ImGui::GetColorU32(p.card_border));
+  dl->AddRectFilled(ImVec2(lp.x, lp.y - 1.0f), ImVec2(lp.x + std::min(lw, fs * 2.4f), lp.y + 1.5f),
+                    ImGui::GetColorU32(p.accent), 1.0f);
+  ImGui::Dummy(ImVec2(0, 6 * g_scale));
 }
 
 void PanelTitle(const char* icon, const char* title) {
@@ -321,12 +333,13 @@ bool IconButton(const char* icon, const char* tooltip, const char* id) {
   return r;
 }
 
-bool ToolButton(const char* icon, const char* label, const ImVec4& icon_color, const char* tooltip, float height) {
+bool ToolButton(const char* icon, const char* label, const ImVec4& icon_color, const char* tooltip, float height,
+                bool prominent) {
   const Palette& p = g_pal;
   const float fs = ImGui::GetFontSize();
   const bool disabled = (ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
   const ImVec2 ts = ImGui::CalcTextSize(label);
-  const float pad = fs * 0.6f;
+  const float pad = fs * 0.65f;
   const ImVec2 size(pad * 2 + fs * 1.3f + ts.x, height);
   const ImVec2 pos = ImGui::GetCursorScreenPos();
   ImGui::PushID(label);
@@ -336,9 +349,15 @@ bool ToolButton(const char* icon, const char* label, const ImVec4& icon_color, c
   const bool act = ImGui::IsItemActive();
   ImGui::PopID();
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  if ((hov || act) && !disabled) {
-    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y),
-                      ImGui::GetColorU32(act ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered), 3.0f * g_scale);
+  const float rad = 5.0f * g_scale;
+  const ImVec2 end(pos.x + size.x, pos.y + size.y);
+  if (prominent && !disabled) {
+    const float fill_a = act ? (g_dark ? 0.34f : 0.24f) : hov ? (g_dark ? 0.25f : 0.17f) : (g_dark ? 0.16f : 0.11f);
+    const float bdr_a = hov ? (g_dark ? 0.65f : 0.55f) : (g_dark ? 0.45f : 0.36f);
+    dl->AddRectFilled(pos, end, ImGui::GetColorU32(WithAlpha(icon_color, fill_a)), rad);
+    dl->AddRect(pos, end, ImGui::GetColorU32(WithAlpha(icon_color, bdr_a)), rad);
+  } else if ((hov || act) && !disabled) {
+    dl->AddRectFilled(pos, end, ImGui::GetColorU32(act ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered), rad);
   }
   const float a = disabled ? 0.35f : 1.0f;
   const float ty = pos.y + (height - fs) * 0.5f;
@@ -363,15 +382,49 @@ void ToolSeparator(float height) {
 void Pill(const char* text, const ImVec4& color) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   ImVec2 ts = ImGui::CalcTextSize(text);
-  ImVec2 pad(7 * g_scale, 2 * g_scale);
+  ImVec2 pad(9 * g_scale, 2.5f * g_scale);
   ImVec2 pos = ImGui::GetCursorScreenPos();
   float h = ImGui::GetFrameHeight();
   float y = pos.y + (h - ts.y - 2 * pad.y) * 0.5f;
   const ImVec2 a(pos.x, y), b(pos.x + ts.x + 2 * pad.x, y + ts.y + 2 * pad.y);
-  dl->AddRectFilled(a, b, ImGui::GetColorU32(WithAlpha(color, 0.13f)), 3.0f * g_scale);
-  dl->AddRect(a, b, ImGui::GetColorU32(WithAlpha(color, 0.45f)), 3.0f * g_scale);
+  const float r = (b.y - a.y) * 0.5f;
+  dl->AddRectFilled(a, b, ImGui::GetColorU32(WithAlpha(color, g_dark ? 0.16f : 0.11f)), r);
+  dl->AddRect(a, b, ImGui::GetColorU32(WithAlpha(color, g_dark ? 0.48f : 0.42f)), r);
   dl->AddText(ImVec2(pos.x + pad.x, y + pad.y), ImGui::GetColorU32(color), text);
   ImGui::Dummy(ImVec2(ts.x + 2 * pad.x, h));
+}
+
+bool Chip(const char* label, bool active, const ImVec4& color, const char* tooltip) {
+  const Palette& p = g_pal;
+  const float fs = ImGui::GetFontSize();
+  const float ts_sz = fs * 0.88f;
+  const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(ts_sz, 1e9f, 0, label);
+  const float pad_x = fs * 0.65f;
+  const float h = fs * 1.55f;
+  const ImVec2 sz(ts.x + pad_x * 2.0f, h);
+  const ImVec2 pos = ImGui::GetCursorScreenPos();
+  const bool clicked = ImGui::InvisibleButton(label, sz);
+  const bool hov = ImGui::IsItemHovered();
+  const bool disabled = (ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 end(pos.x + sz.x, pos.y + sz.y);
+  const float r = h * 0.5f;
+  const ImVec4 bg = active ? WithAlpha(color, g_dark ? 0.24f : 0.15f)
+                  : (hov && !disabled) ? WithAlpha(p.text, g_dark ? 0.08f : 0.06f) : p.field;
+  const ImVec4 bdr = active ? WithAlpha(color, g_dark ? 0.72f : 0.65f)
+                   : (hov && !disabled) ? WithAlpha(color, 0.45f) : p.card_border;
+  const ImVec4 txt = active ? (g_dark ? Mix(color, ImVec4(1, 1, 1, 1), 0.35f) : color)
+                            : (disabled ? WithAlpha(p.text_dim, 0.5f) : p.text_dim);
+  dl->AddRectFilled(pos, end, ImGui::GetColorU32(bg), r);
+  dl->AddRect(pos, end, ImGui::GetColorU32(bdr), r);
+  dl->AddText(ImGui::GetFont(), ts_sz, ImVec2(pos.x + pad_x, pos.y + (h - ts.y) * 0.5f), ImGui::GetColorU32(txt), label);
+  if (tooltip && hov && ImGui::BeginTooltip()) {
+    ImGui::PushTextWrapPos(fs * 28.0f);
+    ImGui::TextUnformatted(tooltip);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+  }
+  return clicked && !disabled;
 }
 
 void StatusDot(const ImVec4& color) {
@@ -387,13 +440,16 @@ void KpiTile(const char* label, const char* value, const char* unit, float width
   const Palette& p = g_pal;
   const float fs = ImGui::GetFontSize();
   ImFont* big = g_fonts.mono_big ? g_fonts.mono_big : ImGui::GetFont();
-  const float h = fs * 0.95f + big->FontSize + fs * 0.9f;
+  const float h = fs * 1.0f + big->FontSize + fs * 0.95f;
   const ImVec2 pos = ImGui::GetCursorScreenPos();
+  const float r = 6.0f * g_scale;
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + h), ImGui::GetColorU32(p.field), 2.0f * g_scale);
-  dl->AddRect(pos, ImVec2(pos.x + width, pos.y + h), ImGui::GetColorU32(p.card_border), 2.0f * g_scale);
-  const float pad = fs * 0.55f;
-  dl->AddText(ImGui::GetFont(), fs * 0.82f, ImVec2(pos.x + pad, pos.y + fs * 0.35f), ImGui::GetColorU32(p.text_dim), label);
+  dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + h), ImGui::GetColorU32(p.field), r);
+  dl->AddRectFilled(ImVec2(pos.x + 1, pos.y + 4 * g_scale), ImVec2(pos.x + 3.5f * g_scale, pos.y + h - 4 * g_scale),
+                    ImGui::GetColorU32(WithAlpha(p.accent, 0.72f)), 1.5f * g_scale);
+  dl->AddRect(pos, ImVec2(pos.x + width, pos.y + h), ImGui::GetColorU32(p.card_border), r);
+  const float pad = fs * 0.65f;
+  dl->AddText(ImGui::GetFont(), fs * 0.82f, ImVec2(pos.x + pad, pos.y + fs * 0.38f), ImGui::GetColorU32(p.text_dim), label);
   // Value right-aligned like a panel meter, unit after it.
   const float us = fs * 0.82f;
   const float uw = unit && *unit ? ImGui::GetFont()->CalcTextSizeA(us, 1e9f, 0, unit).x + fs * 0.3f : 0.0f;
@@ -403,7 +459,7 @@ void KpiTile(const char* label, const char* value, const char* unit, float width
   for (const char* c = value; *c; ++c) ascii = ascii && static_cast<unsigned char>(*c) < 0x80;
   ImFont* vf = ascii ? big : g_fonts.title ? g_fonts.title : ImGui::GetFont();
   const ImVec2 vs = vf->CalcTextSizeA(big->FontSize, 1e9f, 0, value);
-  const float vy = pos.y + fs * 1.2f;
+  const float vy = pos.y + fs * 1.25f;
   dl->AddText(vf, big->FontSize, ImVec2(pos.x + width - pad - uw - vs.x, vy), ImGui::GetColorU32(p.text), value);
   if (uw > 0)
     dl->AddText(ImGui::GetFont(), us, ImVec2(pos.x + width - pad - uw + fs * 0.3f, vy + big->FontSize - us - fs * 0.1f),
@@ -476,22 +532,23 @@ bool FoldHeader(const char* icon, const char* title, bool default_open, bool for
   const ImGuiID id = ImGui::GetID(title);
   bool open = force_open || st->GetBool(id, default_open);
   const ImVec2 pos = ImGui::GetCursorScreenPos();
-  const float w = ImGui::GetContentRegionAvail().x, h = fs * 1.75f;
+  const float w = ImGui::GetContentRegionAvail().x, h = fs * 1.9f;
   if (ImGui::InvisibleButton(title, ImVec2(w, h)) && !force_open) {
     open = !open;
     st->SetBool(id, open);
   }
   const bool hov = ImGui::IsItemHovered();
+  const float r = 5.0f * g_scale;
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), ImGui::GetColorU32(hov ? Mix(p.header, p.accent, 0.10f) : p.header), 2.0f);
-  dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h), ImGui::GetColorU32(p.card_border), 2.0f);
+  dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), ImGui::GetColorU32(hov ? Mix(p.header, p.accent, 0.14f) : p.header), r);
+  dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h), ImGui::GetColorU32(hov ? WithAlpha(p.accent, 0.45f) : p.card_border), r);
   const float ty = pos.y + (h - fs) * 0.5f;
-  dl->AddText(ImGui::GetFont(), fs * 0.72f, ImVec2(pos.x + fs * 0.55f, ty + fs * 0.14f), ImGui::GetColorU32(p.text_dim),
+  dl->AddText(ImGui::GetFont(), fs * 0.72f, ImVec2(pos.x + fs * 0.6f, ty + fs * 0.14f), ImGui::GetColorU32(p.text_dim),
               open ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
-  dl->AddText(ImVec2(pos.x + fs * 1.5f, ty), ImGui::GetColorU32(p.accent), icon);
+  dl->AddText(ImVec2(pos.x + fs * 1.55f, ty), ImGui::GetColorU32(p.accent), icon);
   ImFont* bold = g_fonts.bold ? g_fonts.bold : ImGui::GetFont();
-  dl->AddText(bold, fs, ImVec2(pos.x + fs * 3.0f, ty), ImGui::GetColorU32(p.text), title);
-  if (open) ImGui::Dummy(ImVec2(0, 1));
+  dl->AddText(bold, fs, ImVec2(pos.x + fs * 3.05f, ty), ImGui::GetColorU32(p.text), title);
+  if (open) ImGui::Dummy(ImVec2(0, 2 * g_scale));
   return open;
 }
 

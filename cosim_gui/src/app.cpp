@@ -199,6 +199,10 @@ App::~App() {
   del_tex(view_tex_);
   for (int i = 1; i < 4; ++i) del_tex(panes_[i].tex);
   for (auto& p : ds_panes_) del_tex(p.tex);
+  if (!layout_ini_.empty() && ImGui::GetCurrentContext()) {
+    ImGui::SaveIniSettingsToDisk(layout_ini_.c_str());
+    ImGui::GetIO().IniFilename = nullptr;
+  }
   delete tour_;
 }
 
@@ -223,7 +227,7 @@ void App::Init(int argc, char** argv) {
 #endif
   prefs_ = {{"python", py}, {"backend_dir", backend_dir}, {"backend_port", 57100},
             {"auto_start_backend", true}, {"remote_backend", false}, {"carla_host", "localhost"}, {"carla_port", 2000},
-            {"last_config", ""}, {"dark_theme", true}};
+            {"last_config", ""}, {"dark_theme", true}, {"ui_scale", 1.0}};
   std::ifstream pf(fs::u8path(prefs_path_));
   if (pf) {
     json saved = json::parse(pf, nullptr, false);
@@ -267,6 +271,7 @@ void App::Init(int argc, char** argv) {
     else if (a == "--size" || a == "--scale") next(v);  // handled in main.cpp
   }
   dark_ = prefs_.value("dark_theme", true);
+  ui_scale_ = std::clamp(prefs_.value("ui_scale", 1.0f), 0.85f, 1.4f);
 
   std::string last = prefs_.value("last_config", std::string());
   if (!last.empty()) {
@@ -288,6 +293,7 @@ void App::Init(int argc, char** argv) {
 void App::SavePrefs() {
   if (!tour_dir_.empty()) return;  // a scripted tour never changes the user's settings
   prefs_["dark_theme"] = dark_;
+  prefs_["ui_scale"] = ui_scale_;
   // What the launcher passed (e.g. port 3000 for the modified CARLA, --light,
   // --config) is for this session only, unless the user changed it on the page.
   json out = prefs_;

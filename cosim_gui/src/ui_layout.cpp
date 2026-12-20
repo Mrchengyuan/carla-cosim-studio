@@ -4,6 +4,7 @@
 // (plots, vehicle state, output), the properties of the selected page on the
 // right, status bar at the bottom. Every divider can be dragged.
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -68,6 +69,7 @@ std::string ShortName(const std::string& s) {
 bool ToolTab(const char* label, bool active, float height, float pad) {
   const ui::Palette& p = ui::Colors();
   const float fs = ImGui::GetFontSize();
+  const float sc = ui::Scale();
   const bool disabled = (ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
   const ImVec2 ts = ImGui::CalcTextSize(label);
   const ImVec2 size(ts.x + pad * 2.0f, height);
@@ -76,12 +78,15 @@ bool ToolTab(const char* label, bool active, float height, float pad) {
   ui::RecordTarget(std::string("tab:") + label);
   const bool hov = ImGui::IsItemHovered();
   ImDrawList* dl = ImGui::GetWindowDrawList();
+  const float rad = 5.0f * sc;
   if (active) {
-    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), ImGui::GetColorU32(ui::WithAlpha(p.accent, 0.16f)), 3.0f);
-    dl->AddRectFilled(ImVec2(pos.x + fs * 0.4f, pos.y + size.y - 2.5f), ImVec2(pos.x + size.x - fs * 0.4f, pos.y + size.y),
-                      ImGui::GetColorU32(p.accent));
+    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y),
+                      ImGui::GetColorU32(ui::WithAlpha(p.accent, ui::IsDark() ? 0.18f : 0.11f)), rad);
+    dl->AddRectFilled(ImVec2(pos.x + fs * 0.4f, pos.y + size.y - 2.5f * sc),
+                      ImVec2(pos.x + size.x - fs * 0.4f, pos.y + size.y),
+                      ImGui::GetColorU32(p.accent), 1.5f * sc);
   } else if (hov && !disabled) {
-    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), ImGui::GetColorU32(ImGuiCol_ButtonHovered), 3.0f);
+    dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), ImGui::GetColorU32(ImGuiCol_ButtonHovered), rad);
   }
   dl->AddText(ImVec2(pos.x + pad, pos.y + (height - fs) * 0.5f),
               ImGui::GetColorU32(disabled ? ui::WithAlpha(p.text_dim, 0.5f) : (active ? p.text : p.text_dim)), label);
@@ -495,6 +500,18 @@ void App::DrawMenuBar() {
     ImGui::Separator();
     if (ImGui::MenuItem(ICON_FA_MOON "  深色主题", nullptr, dark_) && !dark_) { dark_ = true; theme_changed_ = true; SavePrefs(); }
     if (ImGui::MenuItem(ICON_FA_SUN "  浅色主题", nullptr, !dark_) && dark_) { dark_ = false; theme_changed_ = true; SavePrefs(); }
+    if (ImGui::BeginMenu(ICON_FA_MAGNIFYING_GLASS_PLUS "  界面缩放")) {
+      static const float kScales[] = {0.90f, 1.00f, 1.15f, 1.30f};
+      static const char* kLabels[] = {"90%（紧凑）", "100%（默认）", "115%（舒适）", "130%（大字）"};
+      for (int i = 0; i < 4; ++i) {
+        if (ImGui::MenuItem(kLabels[i], nullptr, std::fabs(ui_scale_ - kScales[i]) < 0.02f)) {
+          ui_scale_ = kScales[i];
+          scale_changed_ = true;
+          SavePrefs();
+        }
+      }
+      ImGui::EndMenu();
+    }
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("转到")) {
@@ -664,11 +681,12 @@ void App::DrawConfirmDialogs() {
 void App::DrawToolbar() {
   const ui::Palette& p = ui::Colors();
   const float fs = ImGui::GetFontSize();
-  const float h = fs * 2.55f;
-  const float bh = fs * 1.9f;
+  const float sc = ui::Scale();
+  const float h = fs * 2.65f;
+  const float bh = fs * 1.95f;
   ImGui::PushStyleColor(ImGuiCol_ChildBg, p.chrome);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(fs * 0.5f, (h - bh) * 0.5f));
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2, 0));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(fs * 0.55f, (h - bh) * 0.5f));
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4 * sc, 0));
   ImGui::BeginChild("toolbar", ImVec2(0, h), ImGuiChildFlags_AlwaysUseWindowPadding,
                     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   {
@@ -679,11 +697,11 @@ void App::DrawToolbar() {
 
   const bool active = Running();
   ImGui::BeginDisabled(active || !carla_connected_ || !busy_.empty());
-  if (ui::ToolButton(ICON_FA_PLAY, "运行", p.success, "开始仿真 (F5)", bh)) StartRun();
+  if (ui::ToolButton(ICON_FA_PLAY, "运行", p.success, "开始仿真 (F5)", bh, true)) StartRun();
   ImGui::EndDisabled();
   ImGui::SameLine();
   if (run_state_ == "paused") {
-    if (ui::ToolButton(ICON_FA_PLAY, "继续", p.success, "继续 (F5)", bh)) RunCommand("cosim_resume");
+    if (ui::ToolButton(ICON_FA_PLAY, "继续", p.success, "继续 (F5)", bh, true)) RunCommand("cosim_resume");
   } else {
     ImGui::BeginDisabled(run_state_ != "running");
     if (ui::ToolButton(ICON_FA_PAUSE, "暂停", p.warning, "暂停 (F6)", bh)) RunCommand("cosim_pause");
@@ -695,7 +713,7 @@ void App::DrawToolbar() {
   ImGui::EndDisabled();
   ImGui::SameLine();
   ImGui::BeginDisabled(!active);
-  if (ui::ToolButton(ICON_FA_STOP, "停止", p.danger, "停止仿真，主车停住 (Shift+F5)", bh)) RunCommand("cosim_stop");
+  if (ui::ToolButton(ICON_FA_STOP, "停止", p.danger, "停止仿真，主车停住 (Shift+F5)", bh, true)) RunCommand("cosim_stop");
   ImGui::EndDisabled();
   ui::ToolSeparator(bh);
   ImGui::BeginDisabled(!be_.Connected() || !busy_.empty() || active);
@@ -703,7 +721,8 @@ void App::DrawToolbar() {
   ImGui::EndDisabled();
   ImGui::SameLine();
   // "*": changes that are not in the config file yet.
-  if (ui::ToolButton(ICON_FA_FLOPPY_DISK, ConfigDirty() ? "保存*" : "保存", p.text_dim, "保存当前配置 (Ctrl+S)", bh))
+  const bool dirty = ConfigDirty();
+  if (ui::ToolButton(ICON_FA_FLOPPY_DISK, dirty ? "保存*" : "保存", dirty ? p.warning : p.text_dim, "保存当前配置 (Ctrl+S)", bh))
     SaveConfig(cfg_path_.empty() ? std::string("cosim_config.json") : cfg_path_);
   ui::ToolSeparator(bh);
 
@@ -721,13 +740,16 @@ void App::DrawToolbar() {
   const bool remote = Remote();
   const char* kRemote = "远程";
   const float remote_tw = ImGui::GetFont()->CalcTextSizeA(fs * 0.82f, 1e9f, 0, kRemote).x;
+  const float theme_gap = fs * 0.45f;
+  const float theme_w = bh + theme_gap;
   const float box_w = fs * 29.5f + (mock ? mock_tw + fs * 1.6f : 0.0f) + (remote ? remote_tw + fs * 1.6f : 0.0f);
   const float right = ImGui::GetWindowContentRegionMax().x;
+  const float clock_right = right - theme_w;
   // Narrow windows (1280 px): tighter tabs, so the readout box on the right keeps its room.
   float labels_w = 0;
   for (const T& t : kTabs) labels_w += ImGui::CalcTextSize(t.label).x + ImGui::GetStyle().ItemSpacing.x;
-  const float room = right - ImGui::GetCursorPosX() - fs - box_w;
-  const float tab_pad = std::max(fs * 0.3f, std::min(fs * 0.7f, (room - labels_w) / (2.0f * IM_ARRAYSIZE(kTabs))));
+  const float room = clock_right - ImGui::GetCursorPosX() - fs - box_w;
+  const float tab_pad = std::max(fs * 0.28f, std::min(fs * 0.72f, (room - labels_w) / (2.0f * IM_ARRAYSIZE(kTabs))));
   for (int i = 0; i < IM_ARRAYSIZE(kTabs); ++i) {
     if (i) ImGui::SameLine();
     ImGui::BeginDisabled(!PageEnabled(kTabs[i].panel));
@@ -738,23 +760,28 @@ void App::DrawToolbar() {
     ImGui::EndDisabled();
   }
 
-  // Right: simulation clock, like an instrument panel.
+  // Right: simulation clock, like an instrument panel, plus a 1-click theme switch.
   const bool have = !last_tel_.empty() && Running();
   ImFont* mono = ui::GetFonts().mono ? ui::GetFonts().mono : ImGui::GetFont();
-  ImGui::SameLine(std::max(ImGui::GetCursorPosX() + fs, right - box_w));
+  ImGui::SameLine(std::max(ImGui::GetCursorPosX() + fs * 0.7f, clock_right - box_w));
   const ImVec2 bp = ImGui::GetCursorScreenPos();
-  const float bw = ImGui::GetWindowPos().x + right - bp.x;
+  const float bw = std::max(fs * 10.0f, ImGui::GetWindowPos().x + clock_right - bp.x);
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled(bp, ImVec2(bp.x + bw, bp.y + bh), ImGui::GetColorU32(p.field), 2.0f);
-  dl->AddRect(bp, ImVec2(bp.x + bw, bp.y + bh), ImGui::GetColorU32(p.card_border), 2.0f);
+  const float brad = 6.0f * sc;
+  dl->AddRectFilled(bp, ImVec2(bp.x + bw, bp.y + bh), ImGui::GetColorU32(p.field), brad);
+  dl->AddRect(bp, ImVec2(bp.x + bw, bp.y + bh), ImGui::GetColorU32(p.card_border), brad);
   const ImVec4 st_col = run_state_ == "running" ? p.success : run_state_ == "paused" ? p.warning
                       : run_state_ == "error" ? p.danger : p.text_dim;
   const char* st = run_state_ == "running" ? "运行中" : run_state_ == "paused" ? "已暂停"
                  : run_state_ == "finished" ? "已完成" : run_state_ == "error" ? "出错" : "空闲";
   const float cy = bp.y + bh * 0.5f;
   const bool blink = run_state_ != "running" || (frame_ / 30) % 2 == 0;
-  dl->AddCircleFilled(ImVec2(bp.x + fs * 0.8f, cy), fs * 0.24f, ImGui::GetColorU32(ui::WithAlpha(st_col, blink ? 1.0f : 0.35f)));
-  dl->AddText(ImVec2(bp.x + fs * 1.3f, cy - fs * 0.5f), ImGui::GetColorU32(st_col), st);
+  if (run_state_ == "running") {
+    dl->AddCircleFilled(ImVec2(bp.x + fs * 0.85f, cy), fs * 0.44f,
+                        ImGui::GetColorU32(ui::WithAlpha(st_col, blink ? 0.22f : 0.08f)));
+  }
+  dl->AddCircleFilled(ImVec2(bp.x + fs * 0.85f, cy), fs * 0.24f, ImGui::GetColorU32(ui::WithAlpha(st_col, blink ? 1.0f : 0.40f)));
+  dl->AddText(ImVec2(bp.x + fs * 1.38f, cy - fs * 0.5f), ImGui::GetColorU32(st_col), st);
   // Fixed-width fields: caption on the left, value right-aligned, unit after it.
   float x = bp.x + fs * 5.2f;
   auto field = [&](const char* label, const std::string& value, const char* unit, float w) {
@@ -778,12 +805,13 @@ void App::DrawToolbar() {
   field("时间", have ? Fmt("%.2f", last_tel_.value("t", 0.0)) : std::string("-"), "s", fs * 8.0f);
   field("车速", have ? Fmt("%.1f", last_tel_.value("speed_kmh", 0.0)) : std::string("-"), "km/h", fs * 9.0f);
   field("实时", have ? Fmt("%.2f", last_tel_.value("rt_factor", 0.0)) : std::string("-"), "x", fs * 6.8f);
-  // Tags after the readouts: the text in a tinted frame, a tooltip on hover.
+  // Tags after the readouts: capsule-rounded tinted frame, a tooltip on hover.
   auto tag = [&](const char* id, const char* text, float tw, const ImVec4& col, const char* tip) {
     const float ls = fs * 0.82f;
     const ImVec2 a(x - fs * 0.1f, cy - ls * 0.5f - fs * 0.22f), b(a.x + tw + fs, cy + ls * 0.5f + fs * 0.22f);
-    dl->AddRectFilled(a, b, ImGui::GetColorU32(ui::WithAlpha(col, 0.15f)), 3.0f);
-    dl->AddRect(a, b, ImGui::GetColorU32(ui::WithAlpha(col, 0.55f)), 3.0f);
+    const float tr = (b.y - a.y) * 0.5f;
+    dl->AddRectFilled(a, b, ImGui::GetColorU32(ui::WithAlpha(col, ui::IsDark() ? 0.16f : 0.11f)), tr);
+    dl->AddRect(a, b, ImGui::GetColorU32(ui::WithAlpha(col, 0.52f)), tr);
     dl->AddText(ImGui::GetFont(), ls, ImVec2(a.x + fs * 0.5f, cy - ls * 0.5f), ImGui::GetColorU32(col), text);
     ui::RecordTarget(id, a, b);
     if (ImGui::IsMouseHoveringRect(a, b)) ImGui::SetTooltip("%s", tip);
@@ -796,10 +824,30 @@ void App::DrawToolbar() {
         "后端、CARLA 和你的控制算法在云端服务器上运行，界面经 SSH 隧道连接；真实 CarSim 在这台电脑上的 CarSim 服务里运行");
   if (have && dur > 0) {
     const float frac = static_cast<float>(std::min(1.0, last_tel_.value("t", 0.0) / dur));
-    dl->AddRectFilled(ImVec2(bp.x + 1, bp.y + bh - 3), ImVec2(bp.x + 1 + (bw - 2) * frac, bp.y + bh - 1),
-                      ImGui::GetColorU32(p.accent));
+    dl->AddRectFilled(ImVec2(bp.x + 2, bp.y + bh - 3.0f * sc), ImVec2(bp.x + 2 + (bw - 4) * frac, bp.y + bh - 1),
+                      ImGui::GetColorU32(p.accent), 1.5f * sc);
   }
   ImGui::Dummy(ImVec2(bw, bh));
+
+  // 1-click Dark / Light theme toggle button.
+  ImGui::SameLine(0, theme_gap);
+  const ImVec2 tp = ImGui::GetCursorScreenPos();
+  if (ImGui::InvisibleButton("##theme_toggle", ImVec2(bh, bh))) {
+    dark_ = !dark_;
+    theme_changed_ = true;
+    SavePrefs();
+  }
+  ui::RecordTarget("toolbar:theme");
+  const bool thov = ImGui::IsItemHovered();
+  const bool tact = ImGui::IsItemActive();
+  const ImVec2 te(tp.x + bh, tp.y + bh);
+  dl->AddRectFilled(tp, te, ImGui::GetColorU32(tact ? ImGuiCol_ButtonActive : thov ? ImGuiCol_ButtonHovered : ImGuiCol_FrameBg), brad);
+  dl->AddRect(tp, te, ImGui::GetColorU32(thov ? ui::WithAlpha(p.accent, 0.55f) : p.card_border), brad);
+  const char* ticon = dark_ ? ICON_FA_SUN : ICON_FA_MOON;
+  const ImVec2 tis = ImGui::CalcTextSize(ticon);
+  dl->AddText(ImVec2(tp.x + (bh - tis.x) * 0.5f, tp.y + (bh - tis.y) * 0.5f),
+              ImGui::GetColorU32(dark_ ? p.warning : p.accent), ticon);
+  if (thov) ImGui::SetTooltip("%s", dark_ ? "切换为浅色主题" : "切换为深色主题");
 
   ImGui::EndChild();
   ImGui::PopStyleVar(2);
@@ -823,8 +871,13 @@ bool App::PageEnabled(int panel) const {
 void App::DrawNav() {
   const ui::Palette& p = ui::Colors();
   const float fs = ImGui::GetFontSize();
-  const float row_h = fs * 1.75f;
+  const float sc = ui::Scale();
+  const float row_h = fs * 1.92f;
+  const float grp_h = fs * 1.80f;
+  const float pad_x = fs * 0.38f;
+  const float rad = 5.0f * sc;
   ImDrawList* dl = ImGui::GetWindowDrawList();
+  ImFont* bold = ui::GetFonts().bold ? ui::GetFonts().bold : ImGui::GetFont();
   const bool cosim = cfg_.contains("drive") && cfg_["drive"].value("dynamics", std::string("cosim")) == "cosim";
   auto badge = [&](int panel) -> std::string {
     switch (panel) {
@@ -842,9 +895,9 @@ void App::DrawNav() {
       }
       case kPanelCollect: return cfg_.contains("collect") && cfg_["collect"].value("enabled", false) ? "开" : "关";
       case kPanelTestScene: {
-        const json sc = cfg_.value("scenario", json::object());
-        const size_t n = sc.value("closures", json::array()).size() + sc.value("actors", json::array()).size();
-        return sc.value("enabled", false) && n ? Fmt("%d 个", static_cast<int>(n)) : "关";
+        const json sc_cfg = cfg_.value("scenario", json::object());
+        const size_t n = sc_cfg.value("closures", json::array()).size() + sc_cfg.value("actors", json::array()).size();
+        return sc_cfg.value("enabled", false) && n ? Fmt("%d 个", static_cast<int>(n)) : "关";
       }
       case kPanelRecorder: return recording_ ? "REC" : "";
       case kPanelRuns: return runs_sel_.empty() ? "" : Fmt("%d 次", static_cast<int>(runs_sel_.size()));
@@ -853,20 +906,23 @@ void App::DrawNav() {
       default: return "";
     }
   };
+  ImGui::Dummy(ImVec2(0, 3 * sc));
   int gi = 0;
   for (const auto& g : Nav()) {
+    if (gi > 0) ImGui::Dummy(ImVec2(0, 3 * sc));
     bool& collapsed = nav_collapsed_[gi++];
     ImGui::PushID(g.caption);
     ImVec2 pos = ImGui::GetCursorScreenPos();
     const float w = ImGui::GetContentRegionAvail().x;
-    if (ImGui::InvisibleButton("##grp", ImVec2(w, row_h))) collapsed = !collapsed;
-    if (ImGui::IsItemHovered()) dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + row_h), ImGui::GetColorU32(ui::WithAlpha(p.text, 0.04f)));
-    const float ty = pos.y + (row_h - fs) * 0.5f;
-    dl->AddText(ImGui::GetFont(), fs * 0.72f, ImVec2(pos.x + fs * 0.6f, ty + fs * 0.14f), ImGui::GetColorU32(p.text_dim),
+    if (ImGui::InvisibleButton("##grp", ImVec2(w, grp_h))) collapsed = !collapsed;
+    if (ImGui::IsItemHovered())
+      dl->AddRectFilled(ImVec2(pos.x + pad_x, pos.y + 1), ImVec2(pos.x + w - pad_x, pos.y + grp_h - 1),
+                        ImGui::GetColorU32(ui::WithAlpha(p.text, ui::IsDark() ? 0.045f : 0.035f)), rad);
+    const float ty = pos.y + (grp_h - fs) * 0.5f;
+    dl->AddText(ImGui::GetFont(), fs * 0.70f, ImVec2(pos.x + fs * 0.7f, ty + fs * 0.15f), ImGui::GetColorU32(p.text_dim),
                 collapsed ? ICON_FA_CHEVRON_RIGHT : ICON_FA_CHEVRON_DOWN);
-    dl->AddText(ImVec2(pos.x + fs * 1.5f, ty), ImGui::GetColorU32(p.text_dim), g.icon);
-    ImFont* bold = ui::GetFonts().bold ? ui::GetFonts().bold : ImGui::GetFont();
-    dl->AddText(bold, fs, ImVec2(pos.x + fs * 3.0f, ty), ImGui::GetColorU32(p.text), g.caption);
+    dl->AddText(ImVec2(pos.x + fs * 1.55f, ty), ImGui::GetColorU32(p.text_dim), g.icon);
+    dl->AddText(bold, fs * 0.94f, ImVec2(pos.x + fs * 3.0f, ty + fs * 0.03f), ImGui::GetColorU32(p.text_dim), g.caption);
     if (!collapsed) {
       for (const auto& it : g.items) {
         const bool disabled = !PageEnabled(it.panel);
@@ -881,27 +937,46 @@ void App::DrawNav() {
         ui::RecordTarget(std::string("nav:") + it.name);
         const bool hov = ImGui::IsItemHovered();
         ImGui::EndDisabled();
+        const ImVec2 pill_a(pos.x + pad_x, pos.y + 1.5f * sc);
+        const ImVec2 pill_b(pos.x + w - pad_x, pos.y + row_h - 1.5f * sc);
         if (sel) {
-          dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + row_h), ImGui::GetColorU32(ui::WithAlpha(p.accent, ui::IsDark() ? 0.28f : 0.16f)));
-          dl->AddRectFilled(pos, ImVec2(pos.x + 2.5f, pos.y + row_h), ImGui::GetColorU32(p.accent));
-        } else if (hov) {
-          dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + row_h), ImGui::GetColorU32(ui::WithAlpha(p.text, 0.05f)));
+          dl->AddRectFilled(pill_a, pill_b, ImGui::GetColorU32(ui::WithAlpha(p.accent, ui::IsDark() ? 0.22f : 0.12f)), rad);
+          dl->AddRectFilled(ImVec2(pill_a.x + 1.0f, pill_a.y + 4.0f * sc),
+                            ImVec2(pill_a.x + 1.0f + 3.0f * sc, pill_b.y - 4.0f * sc),
+                            ImGui::GetColorU32(p.accent), 1.5f * sc);
+        } else if (hov && !disabled) {
+          dl->AddRectFilled(pill_a, pill_b, ImGui::GetColorU32(ui::WithAlpha(p.text, ui::IsDark() ? 0.055f : 0.045f)), rad);
         }
-        dl->AddLine(ImVec2(pos.x + fs * 1.95f, pos.y), ImVec2(pos.x + fs * 1.95f, pos.y + row_h),
-                    ImGui::GetColorU32(ui::WithAlpha(p.text_dim, 0.25f)));
+        dl->AddLine(ImVec2(pos.x + fs * 1.85f, pos.y), ImVec2(pos.x + fs * 1.85f, pos.y + row_h),
+                    ImGui::GetColorU32(ui::WithAlpha(p.text_dim, 0.18f)));
         const float iy = pos.y + (row_h - fs) * 0.5f;
-        dl->AddText(ImVec2(pos.x + fs * 2.6f, iy), ImGui::GetColorU32(disabled ? ui::WithAlpha(p.text_dim, 0.5f) : (sel ? p.accent : p.text_dim)), it.icon);
-        dl->AddText(ImVec2(pos.x + fs * 4.1f, iy), ImGui::GetColorU32(disabled ? ui::WithAlpha(p.text_dim, 0.6f) : p.text), it.name);
+        dl->AddText(ImVec2(pos.x + fs * 2.5f, iy),
+                    ImGui::GetColorU32(disabled ? ui::WithAlpha(p.text_dim, 0.45f) : (sel ? p.accent : p.text_dim)), it.icon);
+        dl->AddText(sel ? bold : ImGui::GetFont(), fs, ImVec2(pos.x + fs * 3.95f, iy),
+                    ImGui::GetColorU32(disabled ? ui::WithAlpha(p.text_dim, 0.55f) : p.text), it.name);
         const std::string b = badge(it.panel);
         if (!b.empty() && !disabled) {
-          const float bs = fs * 0.8f;
-          const float bw = ImGui::GetFont()->CalcTextSizeA(bs, 1e9f, 0, b.c_str()).x;
-          const float nx = pos.x + fs * 4.1f + ImGui::CalcTextSize(it.name).x + fs * 0.6f;
-          const float bx = std::max(nx, pos.x + w - bw - fs * 0.7f);
-          if (bx + bw < pos.x + w - 2) {
+          const float bs = fs * 0.78f;
+          const float btw = ImGui::GetFont()->CalcTextSizeA(bs, 1e9f, 0, b.c_str()).x;
+          const float bpad_x = fs * 0.42f;
+          const float chip_w = btw + bpad_x * 2.0f;
+          const float chip_h = bs + fs * 0.34f;
+          const float nx = pos.x + fs * 3.95f + ImGui::CalcTextSize(it.name).x + fs * 0.45f;
+          const float bx = std::max(nx, pos.x + w - pad_x - chip_w - fs * 0.28f);
+          if (bx + chip_w < pos.x + w - pad_x + 1.0f) {
             const ImVec4 bc = it.panel == kPanelConnect ? (carla_connected_ ? p.success : p.danger)
-                            : it.panel == kPanelRecorder ? p.danger : it.panel == kPanelCoSim ? p.warning : p.text_dim;
-            dl->AddText(ImGui::GetFont(), bs, ImVec2(bx, pos.y + (row_h - bs) * 0.5f), ImGui::GetColorU32(bc), b.c_str());
+                            : it.panel == kPanelRecorder ? p.danger
+                            : it.panel == kPanelCoSim ? p.warning
+                            : (it.panel == kPanelCollect && b == "开") || (it.panel == kPanelView && b == "开") ? p.success
+                            : it.panel == kPanelBatch ? p.accent
+                            : p.text_dim;
+            const ImVec2 ca(bx, pos.y + (row_h - chip_h) * 0.5f);
+            const ImVec2 cb(bx + chip_w, ca.y + chip_h);
+            const float cr = chip_h * 0.5f;
+            dl->AddRectFilled(ca, cb, ImGui::GetColorU32(ui::WithAlpha(bc, ui::IsDark() ? 0.14f : 0.10f)), cr);
+            dl->AddRect(ca, cb, ImGui::GetColorU32(ui::WithAlpha(bc, ui::IsDark() ? 0.34f : 0.28f)), cr);
+            dl->AddText(ImGui::GetFont(), bs, ImVec2(ca.x + bpad_x, ca.y + (chip_h - bs) * 0.5f),
+                        ImGui::GetColorU32(bc), b.c_str());
           }
         }
         ImGui::PopID();

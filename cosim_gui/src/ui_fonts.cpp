@@ -58,6 +58,7 @@ void LoadFonts(float scale, const std::string& override_path) {
 #endif
   const float size = 15.0f * scale;
   ui::Fonts& f = ui::GetFonts();
+  f = ui::Fonts{};
   // CJK plus the symbols the UI uses (→ ↑ ↓ ← × ≈ ● ° …), which the stock
   // Chinese range leaves out.
   static ImVector<ImWchar> ranges;

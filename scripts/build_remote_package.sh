@@ -112,7 +112,8 @@ cat > "$P/cosim_studio_prefs.json" <<'EOF'
   "python": "python",
   "backend_dir": "",
   "last_config": "",
-  "dark_theme": true
+  "dark_theme": true,
+  "ui_scale": 1.0
 }
 EOF
 # The launcher's settings: the server (fixed: its host key is in ssh/known_hosts);

@@ -122,30 +122,42 @@ void PathMark(bool ok, const std::string& resolved, const char* need) {
 }
 
 // Radio option row used for mode choices (dynamics / driver): radio mark,
-// icon, bold title and a one-line description.
+// icon, bold title and a wrapped description with comfortable padding.
 bool ChoiceCard(const char* id, const char* icon, const char* title, const char* desc, bool selected, float w) {
   const ui::Palette& p = ui::Colors();
   const float fs = ImGui::GetFontSize();
+  const float sc = ui::Scale();
   ImGui::PushID(id);
   ImVec2 pos = ImGui::GetCursorScreenPos();
-  // The description wraps (narrow panels, small screens) and the card grows.
-  const float desc_size = fs * 0.88f, wrap = std::max(fs * 4.0f, w - fs * 4.1f);
+  // The description wraps cleanly inside the right margin (never clips against the border).
+  const float text_x = fs * 3.65f;
+  const float right_pad = fs * 1.0f;
+  const float desc_size = fs * 0.88f;
+  const float wrap = std::max(fs * 4.0f, w - text_x - right_pad);
   const float desc_h = ImGui::GetFont()->CalcTextSizeA(desc_size, FLT_MAX, wrap, desc).y;
-  const float h = std::max(fs * 2.75f, fs * 1.65f + desc_h);
+  const float h = std::max(fs * 3.1f, fs * 1.95f + desc_h + fs * 0.45f);
   const bool clicked = ImGui::InvisibleButton("##c", ImVec2(w, h));
   const bool hov = ImGui::IsItemHovered();
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  const ImVec4 bg = selected ? ui::WithAlpha(p.accent, ui::IsDark() ? 0.14f : 0.08f)
-                  : hov ? ui::WithAlpha(p.text, 0.04f) : p.field;
-  dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), ImGui::GetColorU32(bg), 2.0f);
-  dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h), ImGui::GetColorU32(selected ? p.accent : p.card_border), 2.0f);
-  const ImVec2 rc(pos.x + fs * 1.0f, pos.y + h * 0.5f);
-  dl->AddCircle(rc, fs * 0.42f, ImGui::GetColorU32(selected ? p.accent : p.text_dim), 24, 1.3f);
+  const float rad = 6.0f * sc;
+  const ImVec4 bg = selected ? ui::WithAlpha(p.accent, ui::IsDark() ? 0.16f : 0.08f)
+                  : hov ? ui::WithAlpha(p.text, ui::IsDark() ? 0.05f : 0.035f) : p.field;
+  dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), ImGui::GetColorU32(bg), rad);
+  if (selected) {
+    dl->AddRectFilled(ImVec2(pos.x + 1.0f, pos.y + 5.0f * sc),
+                      ImVec2(pos.x + 1.0f + 3.0f * sc, pos.y + h - 5.0f * sc),
+                      ImGui::GetColorU32(p.accent), 1.5f * sc);
+  }
+  dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h),
+              ImGui::GetColorU32(selected ? p.accent : (hov ? ui::WithAlpha(p.accent, 0.45f) : p.card_border)),
+              rad, 0, selected ? 1.4f : 1.0f);
+  const ImVec2 rc(pos.x + fs * 1.15f, pos.y + h * 0.5f);
+  dl->AddCircle(rc, fs * 0.42f, ImGui::GetColorU32(selected ? p.accent : p.text_dim), 24, 1.4f);
   if (selected) dl->AddCircleFilled(rc, fs * 0.22f, ImGui::GetColorU32(p.accent), 24);
-  dl->AddText(ImVec2(pos.x + fs * 2.0f, pos.y + fs * 0.42f), ImGui::GetColorU32(selected ? p.accent : p.text_dim), icon);
+  dl->AddText(ImVec2(pos.x + fs * 2.15f, pos.y + fs * 0.52f), ImGui::GetColorU32(selected ? p.accent : p.text_dim), icon);
   ImFont* bold = ui::GetFonts().bold ? ui::GetFonts().bold : ImGui::GetFont();
-  dl->AddText(bold, fs, ImVec2(pos.x + fs * 3.5f, pos.y + fs * 0.42f), ImGui::GetColorU32(p.text), title);
-  dl->AddText(ImGui::GetFont(), desc_size, ImVec2(pos.x + fs * 3.5f, pos.y + fs * 1.5f), ImGui::GetColorU32(p.text_dim),
+  dl->AddText(bold, fs, ImVec2(pos.x + text_x, pos.y + fs * 0.52f), ImGui::GetColorU32(p.text), title);
+  dl->AddText(ImGui::GetFont(), desc_size, ImVec2(pos.x + text_x, pos.y + fs * 1.65f), ImGui::GetColorU32(p.text_dim),
               desc, nullptr, wrap);
   ImGui::PopID();
   return clicked;
@@ -354,15 +366,89 @@ void App::DrawPanelDrive() {
       BackendPathStatus(ctl.value("path", std::string()));
       ui::Row("入口", "文件里的类名（带 control 方法）或函数名", fs * 8);
       EditString(ctl, "entry");
+      {
+        struct QuickAlgo { std::string label, path, entry, tip; };
+        static std::vector<QuickAlgo> algos;
+        static double algos_at = -10.0;
+        static bool algos_remote = false;
+        const double now = ImGui::GetTime();
+        if (algos.empty() || algos_remote != Remote() || now - algos_at > 2.0) {
+          algos_at = now;
+          algos_remote = Remote();
+          algos.clear();
+          namespace fs = std::filesystem;
+          static const struct { const char* label; const char* path; const char* entry; const char* tip; } kPreset[] = {
+              {"路径跟踪", "controllers/path_follower.py", "Controller", "沿车道中心线巡航与路径跟踪（基础示例）"},
+              {"避障换道", "controllers/lane_change_avoid.py", "Controller", "结合车道与障碍物信息的自动避障换道"},
+              {"跟车停让", "controllers/scene_controller.py", "Controller", "沿车道跟车、遇前车或红灯自动停车"},
+              {"KMPPI", "controllers/kmppi/controller.py", "Controller", "基于动力学前向滚动采样的 KMPPI 控制器"},
+              {"世界模型", "controllers/kmppi_learned/controller.py", "Controller", "带在线残差学习的 KMPPI 控制器"},
+              {"多拓扑 NMPC", "controllers/topo_nmpc/controller.py", "Controller", "多同伦拓扑候选路径 + 非线性 MPC 避障"},
+          };
+          std::error_code ec;
+          std::set<std::string> seen;
+          for (const auto& k : kPreset) {
+            if (Remote() || fs::is_regular_file(fs::u8path(UserPath(k.path)), ec)) {
+              algos.push_back({k.label, k.path, k.entry, k.tip});
+              seen.insert(k.path);
+            }
+          }
+          // Auto-discover any extra controllers/<subdir>/controller.py on disk.
+          if (!Remote()) {
+            const fs::path cdir = fs::u8path(UserPath("controllers"));
+            if (fs::is_directory(cdir, ec)) {
+              std::vector<std::string> extras;
+              for (const auto& de : fs::directory_iterator(cdir, ec)) {
+                if (!de.is_directory(ec)) continue;
+                const std::string sub = de.path().filename().u8string();
+                if (sub.empty() || sub[0] == '_' || sub == "examples") continue;
+                const std::string rel = "controllers/" + sub + "/controller.py";
+                if (!seen.count(rel) && fs::is_regular_file(de.path() / "controller.py", ec))
+                  extras.push_back(sub);
+              }
+              std::sort(extras.begin(), extras.end());
+              for (const std::string& sub : extras) {
+                const std::string rel = "controllers/" + sub + "/controller.py";
+                algos.push_back({sub, rel, "Controller", rel});
+              }
+            }
+          }
+        }
+        if (!algos.empty()) {
+          ui::Row("快捷选用", "点击一键填入内置或自定义控制算法路径与入口，并自动加载可调参数");
+          const std::string cur_path = ctl.value("path", std::string());
+          const float start_x = ui::LabelWidth();
+          const float max_x = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+          ImGui::BeginGroup();
+          for (size_t i = 0; i < algos.size(); ++i) {
+            const auto& qa = algos[i];
+            const float cw = ImGui::GetFont()->CalcTextSizeA(fs * 0.88f, 1e9f, 0, qa.label.c_str()).x + fs * 1.4f;
+            if (i > 0) {
+              if (ImGui::GetItemRectMax().x + fs * 0.35f + cw > max_x) {
+                ImGui::SetCursorPosX(start_x);
+              } else {
+                ImGui::SameLine(0, fs * 0.35f);
+              }
+            }
+            const bool active = cur_path == qa.path;
+            ImGui::PushID(static_cast<int>(i));
+            if (ui::Chip(qa.label.c_str(), active, p.accent, qa.tip.c_str())) {
+              ctl["path"] = qa.path;
+              ctl["entry"] = qa.entry;
+              algo_params_path_.clear();
+            }
+            ImGui::PopID();
+          }
+          ImGui::EndGroup();
+        }
+      }
       ImGui::EndDisabled();
       DrawAlgoBrowser(ctl);
       DrawAlgoParams(ctl);
       DrawDisturb();
-      ui::DimWrapped("接口：control(exports, t, dt) -> [油门, 制动, 方向盘角]，exports 是按变量名取值的 CarSim 导出变量");
-      ui::DimWrapped("要用周围的车、行人、障碍物和车道：写成 control(exports, t, dt, scene)，见“场景信息”页");
-      ui::DimWrapped("示例：controllers/path_follower.py（沿车道路径跟踪），controllers/examples/（《控制算法编写指南》的 5 个例子），"
-                     "controllers/example_controller.py（定速 + 蛇形），controllers/scene_controller.py（沿车道跟车 / 停车），"
-                     "controllers/simple_path_follower.py（SimplePathFollower）");
+      ui::DimWrapped("接口：control(exports, t, dt) -> [油门, 制动, 方向盘角]，exports 按变量名取 CarSim 导出变量；"
+                     "使用周围目标与车道时写为 control(exports, t, dt, scene)（详见“场景信息”页）。");
+      ui::DimWrapped("更多教学示例见 controllers/examples/（《控制算法编写指南》的 5 个例子）、controllers/example_controller.py。");
     }
     ImGui::Dummy(ImVec2(0, fs * 0.3f));
     if (ui::FoldHeader(ICON_FA_FLASK, "测试用驾驶方式（还没有算法时，用来检查联合仿真链路）", false, cur != "custom")) {

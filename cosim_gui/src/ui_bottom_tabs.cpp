@@ -2,6 +2,7 @@
 // algorithm trajectory view (self.draw), surrounding scene (BEV + table)
 // and filtered output log.
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -18,6 +19,29 @@ namespace {
 
 const ImVec4 kHudDim(0.92f, 0.93f, 0.95f, 0.55f);
 
+int InputStrHintCb(ImGuiInputTextCallbackData* d) {
+  if (d->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+    auto* s = static_cast<std::string*>(d->UserData);
+    s->resize(static_cast<size_t>(d->BufTextLen));
+    d->Buf = &(*s)[0];
+  }
+  return 0;
+}
+
+bool InputStrHint(const char* label, const char* hint, std::string& s) {
+  if (s.capacity() == 0) s.reserve(32);
+  return ImGui::InputTextWithHint(label, hint, &s[0], s.capacity() + 1,
+                                  ImGuiInputTextFlags_CallbackResize, InputStrHintCb, &s);
+}
+
+bool ContainsIcase(const std::string& hay, const std::string& needle) {
+  if (needle.empty()) return true;
+  auto it = std::search(hay.begin(), hay.end(), needle.begin(), needle.end(), [](unsigned char a, unsigned char b) {
+    return std::tolower(a) == std::tolower(b);
+  });
+  return it != hay.end();
+}
+
 void ControlBar(const char* label, float v, float lo, float hi, const ImVec4& col, bool centered) {
   const float fs = ImGui::GetFontSize();
   ImGui::PushStyleColor(ImGuiCol_Text, ui::Colors().text_dim);
@@ -26,22 +50,24 @@ void ControlBar(const char* label, float v, float lo, float hi, const ImVec4& co
   ImGui::SameLine(fs * 3.0f);
   ImVec2 p = ImGui::GetCursorScreenPos();
   const float w = ImGui::GetContentRegionAvail().x - fs * 3.6f;
-  const float h = ImGui::GetTextLineHeight() * 0.55f;
+  const float h = ImGui::GetTextLineHeight() * 0.56f;
   const float y = p.y + (ImGui::GetTextLineHeight() - h) * 0.5f;
+  const float r = h * 0.5f;
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + h), ImGui::GetColorU32(ui::Colors().field), 2.0f);
-  dl->AddRect(ImVec2(p.x, y), ImVec2(p.x + w, y + h), ImGui::GetColorU32(ui::Colors().card_border), 2.0f);
+  dl->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + h), ImGui::GetColorU32(ui::Colors().field), r);
+  dl->AddRect(ImVec2(p.x, y), ImVec2(p.x + w, y + h), ImGui::GetColorU32(ui::Colors().card_border), r);
   const float t = std::max(0.0f, std::min(1.0f, (v - lo) / (hi - lo)));
   if (centered) {
     const float mid = p.x + w * 0.5f, x = p.x + w * t;
-    dl->AddRectFilled(ImVec2(std::min(mid, x), y + 1), ImVec2(std::max(mid, x), y + h - 1), ImGui::GetColorU32(col), 1.0f);
-    dl->AddLine(ImVec2(mid, y - 2), ImVec2(mid, y + h + 2), ImGui::GetColorU32(ui::Colors().text_dim));
-  } else {
-    dl->AddRectFilled(ImVec2(p.x + 1, y + 1), ImVec2(p.x + 1 + (w - 2) * t, y + h - 1), ImGui::GetColorU32(col), 1.0f);
+    if (std::fabs(x - mid) > 1.0f)
+      dl->AddRectFilled(ImVec2(std::min(mid, x), y + 1), ImVec2(std::max(mid, x), y + h - 1), ImGui::GetColorU32(col), r);
+    dl->AddLine(ImVec2(mid, y - 2), ImVec2(mid, y + h + 2), ImGui::GetColorU32(ui::Colors().text_dim), 1.3f);
+  } else if (t > 0.005f) {
+    dl->AddRectFilled(ImVec2(p.x + 1, y + 1), ImVec2(p.x + 1 + (w - 2) * t, y + h - 1), ImGui::GetColorU32(col), r);
   }
   for (int k = 1; k < 4; ++k)
     dl->AddLine(ImVec2(p.x + w * k * 0.25f, y + h), ImVec2(p.x + w * k * 0.25f, y + h + 3),
-                ImGui::GetColorU32(ui::WithAlpha(ui::Colors().text_dim, 0.5f)));
+                ImGui::GetColorU32(ui::WithAlpha(ui::Colors().text_dim, 0.45f)));
   ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
   ImGui::SameLine();
   if (ui::GetFonts().mono) ImGui::PushFont(ui::GetFonts().mono);
@@ -93,6 +119,7 @@ ImVec4 SceneColor(const json& o) {
 // Bottom dock: plots, vehicle state, output.
 void App::DrawPlots() {
   const ui::Palette& p = ui::Colors();
+  const float fs = ImGui::GetFontSize();
   const int n = static_cast<int>(h_t_.size());
   if (n < 2) {
     ImGui::TextColored(p.text_dim, "运行后显示车速、前轮转向角、悬架行程、油门 / 制动曲线");
@@ -110,18 +137,30 @@ void App::DrawPlots() {
   };
   const ImVec2 avail = ImGui::GetContentRegionAvail();
   const float gap = ImGui::GetStyle().ItemSpacing.x;
-  // With the algorithm's own values (self.debug): a second row, a plot per value.
+  const float gap_y = ImGui::GetStyle().ItemSpacing.y;
+  // With the algorithm's own values (self.debug): a second row (or scrollable 4-col grid + filter chips when > 4).
   const bool with_dbg = !h_dbg_.empty();
-  const ImVec2 sz((avail.x - gap * 3) / 4.0f, with_dbg ? (avail.y - ImGui::GetStyle().ItemSpacing.y) * 0.5f : avail.y);
+  const bool many_dbg = h_dbg_.size() > 4;
+  const float chip_h = many_dbg ? fs * 1.65f : 0.0f;
+  const float top_h = with_dbg
+      ? (many_dbg ? std::max(fs * 5.2f, (avail.y - chip_h - gap_y * 2.0f) * 0.48f) : (avail.y - gap_y) * 0.5f)
+      : avail.y;
+  const ImVec2 sz((avail.x - gap * 3) / 4.0f, top_h);
   ImPlotFlags pf = ImPlotFlags_NoMenus | ImPlotFlags_NoBoxSelect;
   ImPlotSpec line;
-  line.LineWeight = 1.5f;
+  line.LineWeight = 2.0f;
   ImPlotAxisFlags ax = ImPlotAxisFlags_AutoFit;
   if (ImPlot::BeginPlot("车速 (km/h)", sz, pf | ImPlotFlags_NoLegend)) {
     ImPlot::SetupAxes(nullptr, nullptr, ax, ImPlotAxisFlags_None);
     const SlidingVec* sp[1] = {&h_speed_};
     fit(sp, 1, 10.0f, true);
-    ImPlot::PlotLine("车速", h_t_.data(), h_speed_.data(), n, line);
+    ImPlotSpec sp_col = line;
+    sp_col.LineColor = ImPlot::GetColormapColor(0);
+    ImPlotSpec sp_fill;
+    sp_fill.FillColor = sp_col.LineColor;
+    sp_fill.FillAlpha = ui::IsDark() ? 0.16f : 0.12f;
+    ImPlot::PlotShaded("车速", h_t_.data(), h_speed_.data(), n, 0.0, sp_fill);
+    ImPlot::PlotLine("车速", h_t_.data(), h_speed_.data(), n, sp_col);
     ImPlot::EndPlot();
   }
   ImGui::SameLine();
@@ -158,26 +197,82 @@ void App::DrawPlots() {
     ImPlot::EndPlot();
   }
   if (!with_dbg) return;
-  const int m = std::min(static_cast<int>(h_dbg_.size()), 8);
-  const ImVec2 ds((avail.x - gap * (m - 1)) / m, sz.y);
-  for (int i = 0; i < m; ++i) {
-    auto& sr = h_dbg_[i];
-    if (i) ImGui::SameLine();
-    const int nn = std::min(n, static_cast<int>(sr.second.size()));
-    if (ImPlot::BeginPlot(Fmt("%s（算法）###dbg%d", sr.first.c_str(), i).c_str(), ds, pf | ImPlotFlags_NoLegend)) {
-      ImPlot::SetupAxes(nullptr, nullptr, ax, ImPlotAxisFlags_None);
-      float lo = 1e30f, hi = -1e30f;
-      for (float v : sr.second) if (std::isfinite(v)) { lo = std::min(lo, v); hi = std::max(hi, v); }
-      if (lo <= hi) {
-        const float mid = 0.5f * (lo + hi), half = std::max(0.55f * (hi - lo), std::max(1e-6f, std::fabs(mid) * 0.01f));
-        ImPlot::SetupAxisLimits(ImAxis_Y1, mid - half, mid + half, ImPlotCond_Always);
+
+  // Compact signal toggle strip when the algorithm emits more than 4 self.debug signals.
+  if (many_dbg) {
+    ImGui::BeginChild("dbg_chips", ImVec2(0, chip_h), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(p.text_dim, "self.debug (%d)", static_cast<int>(h_dbg_.size()));
+    ImGui::SameLine(0, fs * 0.5f);
+    if (ui::Chip("全部显示", dbg_hidden_.empty(), p.accent, "显示全部 self.debug 曲线")) dbg_hidden_.clear();
+    for (size_t i = 0; i < h_dbg_.size(); ++i) {
+      ImGui::SameLine(0, fs * 0.3f);
+      const std::string& name = h_dbg_[i].first;
+      const bool shown = dbg_hidden_.find(name) == dbg_hidden_.end();
+      const ImVec4 c = ImPlot::GetColormapColor(static_cast<int>(i % 6));
+      ImGui::PushID(static_cast<int>(i));
+      if (ui::Chip(name.c_str(), shown, c, shown ? "点击隐藏该曲线" : "点击显示该曲线")) {
+        if (shown) dbg_hidden_.insert(name);
+        else dbg_hidden_.erase(name);
       }
-      ImPlot::PlotLine(sr.first.c_str(), h_t_.data() + (n - nn), sr.second.data() + (sr.second.size() - nn), nn, line);
-      ImPlot::EndPlot();
+      ImGui::PopID();
     }
-    if (i == 0) ui::RecordTarget("plots:debug");
-    if (ImGui::IsItemHovered() && h_dbg_.size() > 8)
-      ImGui::SetTooltip("控制算法的 self.debug 有 %d 个量，这里画前 8 个；全部都在运行记录的 log_debug.csv 里", static_cast<int>(h_dbg_.size()));
+    ImGui::EndChild();
+  }
+
+  std::vector<size_t> vis;
+  vis.reserve(h_dbg_.size());
+  for (size_t i = 0; i < h_dbg_.size(); ++i)
+    if (!many_dbg || dbg_hidden_.find(h_dbg_[i].first) == dbg_hidden_.end()) vis.push_back(i);
+  if (vis.empty()) {
+    ImGui::TextColored(p.text_dim, "已隐藏全部 self.debug 曲线，点上方“全部显示”恢复。");
+    return;
+  }
+
+  auto draw_dbg_grid = [&](float grid_w, float row_h, int cols) {
+    const float pw = (grid_w - gap * (cols - 1)) / static_cast<float>(cols);
+    const ImVec2 ds(pw, row_h);
+    for (size_t k = 0; k < vis.size(); ++k) {
+      const size_t idx = vis[k];
+      auto& sr = h_dbg_[idx];
+      if (static_cast<int>(k) % cols != 0) ImGui::SameLine();
+      const int nn = std::min(n, static_cast<int>(sr.second.size()));
+      if (ImPlot::BeginPlot(Fmt("%s（算法）###dbg%d", sr.first.c_str(), static_cast<int>(idx)).c_str(), ds,
+                            pf | ImPlotFlags_NoLegend)) {
+        ImPlot::SetupAxes(nullptr, nullptr, ax, ImPlotAxisFlags_None);
+        float lo = 1e30f, hi = -1e30f;
+        for (float v : sr.second) if (std::isfinite(v)) { lo = std::min(lo, v); hi = std::max(hi, v); }
+        float y_ref = 0.0f;
+        if (lo <= hi) {
+          const float mid = 0.5f * (lo + hi), half = std::max(0.55f * (hi - lo), std::max(1e-6f, std::fabs(mid) * 0.01f));
+          y_ref = mid - half;
+          ImPlot::SetupAxisLimits(ImAxis_Y1, y_ref, mid + half, ImPlotCond_Always);
+        }
+        const ImVec4 col = ImPlot::GetColormapColor(static_cast<int>(idx % 6));
+        ImPlotSpec dshade;
+        dshade.FillColor = col;
+        dshade.FillAlpha = ui::IsDark() ? 0.14f : 0.10f;
+        ImPlotSpec dline = line;
+        dline.LineColor = col;
+        const float* xs = h_t_.data() + (n - nn);
+        const float* ys = sr.second.data() + (sr.second.size() - nn);
+        ImPlot::PlotShaded(sr.first.c_str(), xs, ys, nn, y_ref, dshade);
+        ImPlot::PlotLine(sr.first.c_str(), xs, ys, nn, dline);
+        ImPlot::EndPlot();
+      }
+      if (k == 0) ui::RecordTarget("plots:debug");
+    }
+  };
+
+  if (!many_dbg) {
+    draw_dbg_grid(avail.x, top_h, static_cast<int>(vis.size()));
+  } else {
+    ImGui::BeginChild("dbg_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
+    const ImVec2 da = ImGui::GetContentRegionAvail();
+    const int cols = std::min(4, static_cast<int>(vis.size()));
+    const float row_h = std::max(fs * 5.2f, vis.size() <= 4 ? da.y : std::min(da.y, fs * 8.5f));
+    draw_dbg_grid(da.x, row_h, cols);
+    ImGui::EndChild();
   }
 }
 
@@ -623,32 +718,42 @@ void App::DrawSceneBev(const json& sc, ImVec2 size) {
 void App::DrawLogList(int warns, int errors, int algos) {
   const ui::Palette& p = ui::Colors();
   const float fs = ImGui::GetFontSize();
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 1));
+  const float sc = ui::Scale();
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7 * sc, 2 * sc));
   const char* names[] = {"全部", "警告", "错误", "算法"};  // 算法: what the control algorithm printed
   const int counts[] = {static_cast<int>(log_.size()), warns, errors, algos};
+  const ImVec4 cols[] = {p.accent, p.warning, p.danger, p.accent};
   bool to_end = dock_tab_select_ == 2;  // the status bar's "N 个错误": show the newest lines
   for (int i = 0; i < 4; ++i) {
-    if (i) ImGui::SameLine(0, 2);
-    ImGui::PushStyleColor(ImGuiCol_Button, log_filter_ == i ? ui::WithAlpha(p.accent, 0.3f) : ImVec4(0, 0, 0, 0));
+    if (i) ImGui::SameLine(0, 3 * sc);
+    const bool on = log_filter_ == i;
+    ImGui::PushStyleColor(ImGuiCol_Button, on ? ui::WithAlpha(cols[i], ui::IsDark() ? 0.24f : 0.14f) : ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, on ? ui::WithAlpha(cols[i], 0.55f) : ImVec4(0, 0, 0, 0));
+    if (on) ImGui::PushStyleColor(ImGuiCol_Text, cols[i]);
     if (ImGui::SmallButton(Fmt("%s %d##lf%d", names[i], counts[i], i).c_str())) {
       log_filter_ = i;
       to_end = true;
     }
     ui::RecordTarget(Fmt("log:filter%d", i));
-    ImGui::PopStyleColor();
+    ImGui::PopStyleColor(on ? 3 : 2);
   }
-  ImGui::SameLine(0, fs);
+  ImGui::SameLine(0, fs * 0.7f);
+  const float search_w = std::clamp(ImGui::GetContentRegionAvail().x - fs * 13.5f, fs * 7.5f, fs * 15.0f);
+  ImGui::SetNextItemWidth(search_w);
+  InputStrHint("##log_search", ICON_FA_MAGNIFYING_GLASS " 搜索日志...", log_search_);
+  if (!log_search_.empty()) {
+    ImGui::SameLine(0, 2 * sc);
+    if (ImGui::SmallButton(ICON_FA_XMARK "##log_clr_q")) log_search_.clear();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("清除搜索关键词");
+  }
+  ImGui::SameLine(0, fs * 0.6f);
+  const bool copied = ImGui::GetTime() - log_copied_at_ < 1.5;
+  if (copied) ImGui::PushStyleColor(ImGuiCol_Text, p.success);
+  const bool want_copy = ImGui::SmallButton(copied ? ICON_FA_CHECK " 已复制" : ICON_FA_COPY " 复制");
+  if (copied) ImGui::PopStyleColor();
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("复制当前筛选出的日志到剪贴板");
+  ImGui::SameLine(0, 4 * sc);
   if (ImGui::SmallButton(ICON_FA_TRASH " 清空")) ClearLog();
-  ImGui::PopStyleVar();
-  ImGui::PushStyleColor(ImGuiCol_ChildBg, p.field);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(fs * 0.5f, fs * 0.25f));
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6, 2));
-  ImGui::BeginChild("logscroll", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
-  // New lines scroll to the end only when it is shown (or the page was just
-  // opened): scrolled up, the user can read while the algorithm keeps printing.
-  to_end = to_end || ImGui::IsWindowAppearing();
-  const bool at_end = to_end || ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - fs;
-  ImFont* mono = ui::GetFonts().mono;
 
   static std::vector<size_t> filtered;
   filtered.clear();
@@ -661,9 +766,40 @@ void App::DrawLogList(int warns, int errors, int algos) {
     if (log_filter_ == 1 && lv < 1) continue;
     if (log_filter_ == 2 && lv < 2) continue;
     if (log_filter_ == 3 && !algo) continue;
+    if (!log_search_.empty() && !ContainsIcase(l.text, log_search_) && !ContainsIcase(l.time, log_search_)) continue;
     filtered.push_back(i);
     if (l.multiline) any_multi = true;
   }
+  if (!log_search_.empty()) {
+    ImGui::SameLine(0, fs * 0.6f);
+    ImGui::TextColored(p.text_dim, "匹配 %d 条", static_cast<int>(filtered.size()));
+  }
+  if (want_copy) {
+    std::string out;
+    out.reserve(filtered.size() * 80);
+    for (size_t idx : filtered) {
+      const LogLine& l = log_[idx];
+      out += '[';
+      out += l.time;
+      out += "] [";
+      out += l.level;
+      out += "] ";
+      out += l.text;
+      out += '\n';
+    }
+    ImGui::SetClipboardText(out.c_str());
+    log_copied_at_ = ImGui::GetTime();
+  }
+  ImGui::PopStyleVar();
+  ImGui::PushStyleColor(ImGuiCol_ChildBg, p.field);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(fs * 0.55f, fs * 0.3f));
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6, 2));
+  ImGui::BeginChild("logscroll", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+  // New lines scroll to the end only when it is shown (or the page was just
+  // opened): scrolled up, the user can read while the algorithm keeps printing.
+  to_end = to_end || ImGui::IsWindowAppearing();
+  const bool at_end = to_end || ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - fs;
+  ImFont* mono = ui::GetFonts().mono;
 
   auto draw_line = [&](const LogLine& l) {
     const int lv = l.level == "error" ? 2 : l.level == "warn" ? 1 : 0;

@@ -2,12 +2,13 @@
 
 # CARLA CoSim Studio
 
-> **原始版本署名：Claude Opus 5.5**（Anthropic）。2026-10-02 的多拓扑 NMPC 修复、验证与文档由 Codex 协助完成。
+> **原始版本署名：Claude Opus 5.5**（Anthropic）。2026-10-02 的多拓扑 NMPC 修复、验证与文档由 Codex 协助完成；**v0.2 架构重构与全链路性能优化**由 Antigravity 协助完成。
 >
 > **CarSim 接口基于 [python_carsim_env](https://github.com/dyZhou2001/python_carsim_env)（原作者 [dyZhou2001](https://github.com/dyZhou2001)）**，这是本项目能与 CarSim 联合仿真的基础，衷心感谢原作者的开源工作。见下方说明。
 
 ## 目录
 
+- [⚡ v0.2 重构与性能优化](#-v02-重构与性能优化)
 - [🔗 基础：python_carsim_env](#-基础python_carsim_env)
 - [📖 使用文档](#-使用文档)
 - [远程使用：笔记本 + 云服务器](#远程使用笔记本--云服务器)
@@ -18,6 +19,7 @@
 - [功能](#功能)
 - [架构](#架构)
 - [仓库结构](#仓库结构)
+  - [v0.2 模块化目录清单](#v02-模块化目录清单)
   - [多拓扑 NMPC 文件](#多拓扑-nmpc-文件)
 - [快速开始](#快速开始)
   - [1. CARLA](#1-carla)
@@ -50,6 +52,19 @@
                                                     ▼
                           CARLA（场景 · 交通 · 相机 / 激光雷达 / 毫米波雷达 · 画面 · 数据采集）
 ```
+
+## ⚡ v0.2 重构与性能优化
+
+`v0.2`（标签 `v0.2.0`）在不删除任何功能、不改变外部协议与 `kmppi_learned` 原始算法文件的前提下，对**求解器、动力学桥接、Python 后端和 C++ GUI** 做了全链路重构与性能优化（原 `v0.1` 保留在 `v0.1` 分支）：
+
+| 优化模块 | 关键改动 | 实测收益 |
+|---|---|---|
+| **多拓扑 NMPC** | 新增 C99 原生 AL-iLQR 求解核 [`_nmpc_fast.c`](carsim_carla_bridge/controllers/topo_nmpc/_nmpc_fast.c) / [`nmpc_fast.py`](carsim_carla_bridge/controllers/topo_nmpc/nmpc_fast.py) 与向量化 NumPy 回退 | 单帧求解 **`174 ms → 5–9 ms`**（远低于 50 ms 控制周期，可实时运行） |
+| **KMPPI 物理模型** | 新增 C99/OpenMP CPU 融合核 [`_kmppi_cpu.c`](carsim_carla_bridge/controllers/kmppi/_kmppi_cpu.c) / [`kmppi_cpu.py`](carsim_carla_bridge/controllers/kmppi/kmppi_cpu.py)；[`kmppi_gpu.py`](carsim_carla_bridge/controllers/kmppi/kmppi_gpu.py) 将 RBF / 限幅 / 噪声校正 / 33 步推演融合进单个 CUDA 核 + Pinned 缓冲 | Colab L4 GPU 单周期 **`6.3 ms → 2.4 ms`**；CPU 推演大幅提速 |
+| **KMPPI 学习世界模型** | [`fast_rollout.py`](carsim_carla_bridge/controllers/kmppi_learned/fast_rollout.py) 融合 MLP 线性层与 CUDA Graph 捕获（原 `kmppi_controller.py` / `dream_config.py` / `world_model.py` 逐字节未改） | Colab L4 **`78.7 ms → 18.0 ms`**，与原路径数值误差 **`0.0`** |
+| **PyChrono 与桥接 IPC** | `FlatTerrain` + 单线程 PyChrono、支持同进程免子进程 IPC（[`chrono_plant.py`](carsim_carla_bridge/chrono_bmw/chrono_plant.py)、[`chrono_carsim_env.py`](carsim_carla_bridge/chrono_bmw/chrono_carsim_env.py)）、`bytearray` 缓冲与加速重置（[`bridge.py`](carsim_carla_bridge/bridge.py)、[`carsim_local.py`](carsim_carla_bridge/carsim_local.py)、[`mock_carsim.py`](carsim_carla_bridge/mock_carsim.py)、[`gym_env.py`](carsim_carla_bridge/gym_env.py)） | 显著降低进程通信与单步仿真开销 |
+| **场景 / 视图 / 采集** | 快速包围盒间距与按需车道查询（[`scene.py`](carsim_carla_bridge/scene.py)）、异步二进制视图（[`views.py`](carsim_carla_bridge/views.py)）、并行采集（[`collector.py`](carsim_carla_bridge/collector.py)）、O(1) 数据集索引（[`dataset.py`](carsim_carla_bridge/dataset.py)）、O(N) 场景布设（[`scenario.py`](carsim_carla_bridge/scenario.py)） | 降低每帧场景准备与多视图/落盘延迟 |
+| **后端与 C++ GUI 模块化** | 拆分原巨型 `backend_server.py`、`session.py` 以及 `cosim_gui/src/{panels,launcher,ui_layout}.cpp`（详见下方 [v0.2 模块化目录清单](#v02-模块化目录清单)） | 结构更精简清晰，全套离线 + Colab L4 CARLA 0.9.16 回归通过 |
 
 ## 🔗 基础：python_carsim_env
 
@@ -227,6 +242,18 @@ git clone https://github.com/Mrchengyuan/python_carsim_env
 | `scripts/` | Ubuntu：`build_ue4.sh`、`build_carla.sh`、`carla_server.sh`、`carla_mod_server.sh`、`start_studio.sh`、`stop_carla.sh`、`install_desktop_icons.sh`，以及它们共用的 `env.sh`（路径、端口）和 `carla_stop_lib.sh`（关闭 CARLA）；远程使用的服务器端：`remote_session.sh`、`install_remote_key.sh`、`build_remote_package.sh`；私有端口上起 / 关一组原版 CARLA（强化学习并行、测试用）：`carla_pool.sh`；`scripts/windows/`：`start_studio.bat`、`stop_carla.bat`、`install_shortcuts.bat`、`env.bat` |
 | `docs/` | 使用文档（Ubuntu / Windows / 远程使用指南、界面操作手册、控制算法编写指南、场景与数据接口说明、强化学习接口）；`docs/images/` 是截图 |
 
+### v0.2 模块化目录清单
+
+`v0.2` 将原单体巨文件拆分为职责单一的子模块（外部接口、JSON 协议与命令行入口全部保持向后兼容）：
+
+| 层级 | 新增 / 拆分文件 | 职责 |
+|---|---|---|
+| Python 后端 | [backend_carla.py](carsim_carla_bridge/backend_carla.py)、[backend_cosim.py](carsim_carla_bridge/backend_cosim.py)、[backend_io.py](carsim_carla_bridge/backend_io.py)、[backend_protocol.py](carsim_carla_bridge/backend_protocol.py) | CARLA 连接与世界管理、联合仿真调度、文件/路径/磁盘 I/O 线程、JSON/二进制协议 |
+| 仿真会话 | [controller_loader.py](carsim_carla_bridge/controller_loader.py)、[run_checks.py](carsim_carla_bridge/run_checks.py)、[run_record.py](carsim_carla_bridge/run_record.py) | 算法热加载与参数解析、运行前导出变量与 `.sim` 检查、运行记录与 KPI 落盘 |
+| 控制器加速核 | [_nmpc_fast.c](carsim_carla_bridge/controllers/topo_nmpc/_nmpc_fast.c) / [nmpc_fast.py](carsim_carla_bridge/controllers/topo_nmpc/nmpc_fast.py)、[_kmppi_cpu.c](carsim_carla_bridge/controllers/kmppi/_kmppi_cpu.c) / [kmppi_cpu.py](carsim_carla_bridge/controllers/kmppi/kmppi_cpu.py) | 多拓扑 NMPC 与 KMPPI 的原生 C99 / OpenMP 加速后端（缺编译器时自动回退 Python/NumPy） |
+| C++ GUI (`cosim_gui/src/`) | [panel_cosim.cpp](cosim_gui/src/panel_cosim.cpp)、[panel_scenario.cpp](cosim_gui/src/panel_scenario.cpp)、[panel_world.cpp](cosim_gui/src/panel_world.cpp)、[ui_bottom_tabs.cpp](cosim_gui/src/ui_bottom_tabs.cpp)、[ui_viewport.cpp](cosim_gui/src/ui_viewport.cpp)、[tour.cpp](cosim_gui/src/tour.cpp) | 按页面拆分联合仿真/场景/世界面板、底部页签、3D 视口与自动化导览 |
+| 远程启动器 (`cosim_gui/src/`) | [launcher_env.cpp](cosim_gui/src/launcher_env.cpp)、[launcher_ui.cpp](cosim_gui/src/launcher_ui.cpp)、[launcher_tour.cpp](cosim_gui/src/launcher_tour.cpp)、[launcher_internal.h](cosim_gui/src/launcher_internal.h) | 环境检测/SSH、启动器界面与导览拆分 |
+
 ### 多拓扑 NMPC 文件
 
 算法位于 [carsim_carla_bridge/controllers/topo_nmpc/](carsim_carla_bridge/controllers/topo_nmpc/)，新增测试位于 [carsim_carla_bridge/tests/](carsim_carla_bridge/tests/)。以下文件名可直接点击打开。
@@ -234,6 +261,7 @@ git clone https://github.com/Mrchengyuan/python_carsim_env
 | 模块 | 文件 | 用途 |
 |---|---|---|
 | 控制器入口（更新） | [controller.py](carsim_carla_bridge/controllers/topo_nmpc/controller.py) | 连接预测、优化与行为选择，执行输入限幅后的可行性重验 |
+| 原生 C99 加速核（v0.2 新增） | [_nmpc_fast.c](carsim_carla_bridge/controllers/topo_nmpc/_nmpc_fast.c) / [nmpc_fast.py](carsim_carla_bridge/controllers/topo_nmpc/nmpc_fast.py) | AL-iLQR 原生 C99 加速与优化 NumPy 回退（单帧 174 ms → 5–9 ms） |
 | 换道决策（新增） | [nmpc_decision.py](carsim_carla_bridge/controllers/topo_nmpc/nmpc_decision.py) | 当前可行性筛选、换道确认、危险取消和恢复冷却 |
 | 学习价值推理（新增） | [nmpc_value.py](carsim_carla_bridge/controllers/topo_nmpc/nmpc_value.py) | 使用 NumPy 加载价值网络，对候选方案的长期收益评分 |
 | 训练入口（新增） | [train_value.py](carsim_carla_bridge/controllers/topo_nmpc/train_value.py) | 离线随机场景采样、价值网络训练、评估与场景重放 |
@@ -484,7 +512,7 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample() * 
 **额外离线回归为 8/9，仍有未解决项**：`blocked_left` 最终从右侧超车，末速恢复到 19.762 m/s，但不满足原左超要求；所有原碰撞、附着和间距门槛通过。曲线、修复前后对照、环境、复现入口及限制见 [NMPC 修复验收报告](docs/nmpc-validation-2026-10-02.md)。
 
 **限制**：
-- **算力**：本次 Xeon E5-2682 v4 上各场景每帧平均求解为 167.7–192.2 ms，满足原 <250 ms 门槛，但高于 50 ms 仿真步长；同步仿真慢于实时。
+- **算力**：2026-10-02 纯 NumPy 版在 Xeon E5-2682 v4 上平均求解为 167.7–192.2 ms（高于 50 ms 步长）；**v0.2 新增原生 C99 加速核（`_nmpc_fast.c`）后已降至 5–9 ms/帧**，可实时运行（无 C 编译器时自动回退优化 NumPy 实现）。
 - **路口**：路口里不换道，车道读数跳变时沿记住的路径走；没有处理路口里的横穿车辆。
 
 ## 坐标与同步

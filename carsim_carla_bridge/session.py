@@ -138,6 +138,10 @@ def scene_step(ses, world_frame, t, ego_velocity=None, emit_gui=True):
         if policy == "off":
             gv["collisions"] = []  # not checked: nothing to show either
         out = {"scene": gv, "collisions": new}
+        ex_tel = exports if exports is not None else ses.exports()
+        if ex_tel:
+            out["exports"] = {k: float(v) for k, v in ex_tel.items()
+                              if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)}
     else:
         out = {"collisions": new}
     if warning:

@@ -116,13 +116,132 @@ ImVec4 SceneColor(const json& o) {
 }  // namespace
 
 // --------------------------------------------------------------------------
-// Bottom dock: plots, vehicle state, output.
+// Bottom dock: plots (default dashboard + CarSim-style custom X-Y workbench).
 void App::DrawPlots() {
   const ui::Palette& p = ui::Colors();
   const float fs = ImGui::GetFontSize();
+  const float sc = ui::Scale();
+
+  // Top mode & action bar (compact single row).
+  const float bar_h = fs * 1.80f;
+  ImGui::BeginChild("plot_topbar", ImVec2(0, bar_h), ImGuiChildFlags_None,
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+  if (ui::Chip(ICON_FA_GAUGE_HIGH " 默认看板", plot_mode_ == 0, p.accent, "固定 4 图遥测 + 算法 self.debug 面板")) {
+    if (plot_mode_ != 0) { plot_mode_ = 0; SavePrefs(); }
+  }
+  ui::RecordTarget("plots:mode_default");
+  ImGui::SameLine(0, fs * 0.35f);
+  if (ui::Chip(ICON_FA_CHART_AREA " 自定义 X-Y (CarSim)", plot_mode_ == 1, p.accent,
+               "CarSim 风格曲线工作台：自由选择横纵坐标变量、叠加多条 Y 曲线、支持 X-Y 相平面与 1:1 轨迹")) {
+    if (plot_mode_ != 1) { plot_mode_ = 1; SavePrefs(); }
+  }
+  ui::RecordTarget("plots:mode_custom");
+
+  if (plot_mode_ == 1) {
+    ImGui::SameLine(0, fs * 0.7f);
+    ImGui::BeginDisabled(custom_plots_.size() >= 8);
+    if (ui::Chip(ICON_FA_PLUS " 添加图表", false, p.success, "新增一张自定义 X-Y 曲线图（最多 8 张）")) {
+      CustomPlotCfg nc;
+      nc.x_id = "t";
+      if (!h_exports_.empty()) nc.y_ids = {"exp:" + h_exports_[custom_plots_.size() % h_exports_.size()].first};
+      else if (!h_dbg_.empty()) nc.y_ids = {"dbg:" + h_dbg_[custom_plots_.size() % h_dbg_.size()].first};
+      else nc.y_ids = {"yaw"};
+      custom_plots_.push_back(std::move(nc));
+      SavePrefs();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, fs * 0.35f);
+    if (ui::Chip(ICON_FA_WAND_MAGIC_SPARKLES " CarSim 预设 " ICON_FA_CARET_DOWN, false, p.warning,
+                 "一键切换常用车辆动力学分析布局")) {
+      ImGui::OpenPopup("plot_presets");
+    }
+    if (ImGui::BeginPopup("plot_presets")) {
+      auto has_exp = [&](const std::string& k) {
+        return std::any_of(h_exports_.begin(), h_exports_.end(), [&](const auto& kv) { return kv.first == k; });
+      };
+      auto first_dbg = [&](size_t idx, const char* fallback) -> std::string {
+        return idx < h_dbg_.size() ? ("dbg:" + h_dbg_[idx].first) : std::string(fallback);
+      };
+      if (ImGui::MenuItem("标准四图（时间 - 车速 / 转向 / 悬架 / 油门制动）")) {
+        custom_plots_ = {
+            {"t", {"speed"}, false, true, true},
+            {"t", {"steer_fl", "steer_fr"}, false, true, false},
+            {"t", {"susp_fl", "susp_fr", "susp_rl", "susp_rr"}, false, true, false},
+            {"t", {"thr", "brk"}, false, true, false},
+        };
+        plot_cols_ = 2;
+        SavePrefs();
+      }
+      if (ImGui::MenuItem("操纵稳定性（X-Y 轨迹 / 方向盘-侧向加速度 / 方向盘-横摆角速度 / 侧偏角）")) {
+        const std::string ay = has_exp("Ay") ? "exp:Ay" : (has_exp("Ay_CG") ? "exp:Ay_CG" : "steer_fl");
+        const std::string avz = has_exp("AVz") ? "exp:AVz" : "yaw";
+        const std::string beta = has_exp("Beta") ? "exp:Beta" : (has_exp("Vy") ? "exp:Vy" : "roll");
+        const std::string xk = has_exp("Xo") ? "exp:Xo" : "x";
+        const std::string yk = has_exp("Yo") ? "exp:Yo" : "y";
+        custom_plots_ = {
+            {xk, {yk}, true, true, false},
+            {"u3", {ay}, false, true, false},
+            {"u3", {avz}, false, true, false},
+            {"t", {beta}, false, true, true},
+        };
+        plot_cols_ = 2;
+        SavePrefs();
+      }
+      if (ImGui::MenuItem("算法跟踪与相平面（X-Y 轨迹 / 误差相图 / 车速-误差 / 规划耗时）")) {
+        const std::string d0 = first_dbg(0, "lane_off");
+        const std::string d1 = first_dbg(1, "lane_hdg");
+        const std::string d2 = first_dbg(2, "ctrl_ms");
+        custom_plots_ = {
+            {"x", {"y"}, true, true, false},
+            {d0, {d1}, false, true, false},
+            {"speed", {d0}, false, true, false},
+            {"t", {d2}, false, true, true},
+        };
+        plot_cols_ = 2;
+        SavePrefs();
+      }
+      if (ImGui::MenuItem("单图大图（X-Y 车辆轨迹 1:1）")) {
+        const std::string xk = has_exp("Xo") ? "exp:Xo" : "x";
+        const std::string yk = has_exp("Yo") ? "exp:Yo" : "y";
+        custom_plots_ = {{xk, {yk}, true, true, false}};
+        plot_cols_ = 1;
+        SavePrefs();
+      }
+      ImGui::EndPopup();
+    }
+    ImGui::SameLine(0, fs * 0.65f);
+    static const char* kColLabels[] = {"自动列", "1 列", "2 列", "3 列"};
+    for (int c = 0; c < 4; ++c) {
+      if (c) ImGui::SameLine(0, 3 * sc);
+      if (ui::Chip(kColLabels[c], plot_cols_ == c, p.accent, "切换图表网格列数")) {
+        plot_cols_ = c;
+        SavePrefs();
+      }
+    }
+  }
+
+  // Right-aligned Plot-Only mode button (hides 3D viewport & pauses camera).
+  const char* focus_lbl = plot_only_ ? ICON_FA_VIDEO " 恢复画面" : ICON_FA_EXPAND " 仅看曲线";
+  const float focus_w = ImGui::GetFont()->CalcTextSizeA(fs * 0.88f, 1e9f, 0, focus_lbl).x + fs * 1.4f;
+  const float right_x = ImGui::GetWindowContentRegionMax().x - focus_w;
+  if (right_x > ImGui::GetCursorPosX() + fs * 0.4f) {
+    ImGui::SameLine(right_x);
+    if (ui::Chip(focus_lbl, plot_only_, p.accent,
+                 plot_only_ ? "恢复 3D 视口画面（快捷键 F9）" : "隐藏并暂停 3D 画面，曲线工作台铺满中央区域（快捷键 F9）")) {
+      SetPlotOnly(!plot_only_);
+    }
+    ui::RecordTarget("plots:only");
+  }
+  ImGui::EndChild();
+
+  if (plot_mode_ == 1) {
+    DrawCustomPlots();
+    return;
+  }
+
   const int n = static_cast<int>(h_t_.size());
   if (n < 2) {
-    ImGui::TextColored(p.text_dim, "运行后显示车速、前轮转向角、悬架行程、油门 / 制动曲线");
+    ImGui::TextColored(p.text_dim, "运行后显示车速、前轮转向角、悬架行程、油门 / 制动曲线；也可点上方“自定义 X-Y (CarSim)”自由配置横纵轴。");
     return;
   }
   // Y range from the data, but never narrower than a sensible span so that
@@ -274,6 +393,336 @@ void App::DrawPlots() {
     draw_dbg_grid(da.x, row_h, cols);
     ImGui::EndChild();
   }
+}
+
+void App::DrawCustomPlots() {
+  const ui::Palette& p = ui::Colors();
+  const float fs = ImGui::GetFontSize();
+  const float sc = ui::Scale();
+
+  // Build unified categorized channel directory aligned 1:1 with h_t_.
+  struct PlotChan {
+    std::string id;
+    std::string label;
+    const char* group;
+    const SlidingVec* vec;
+  };
+  const std::string au = run_info_.value("units", json::object()).value("angle", std::string("deg")) == "rad" ? "rad" : "°";
+  std::vector<PlotChan> chans = {
+      {"t", "时间 t (s)", "基础运动", &h_t_},
+      {"speed", "车速 (km/h)", "基础运动", &h_speed_},
+      {"rt", "实时倍率 (x)", "基础运动", &h_rt_},
+      {"ctrl_ms", "算法耗时 (ms)", "基础运动", &h_ctrl_ms_},
+      {"thr", imports_named_ ? "油门 (0..1)" : "导入 1", "控制输入", &h_thr_},
+      {"brk", imports_named_ ? "制动" : "导入 2", "控制输入", &h_brk_},
+      {"u3", imports_named_ ? "方向盘转角 (°)" : "导入 3", "控制输入", &h_u3_},
+      {"x", "X 坐标 (m)", "位姿与车道", &h_x_},
+      {"y", "Y 坐标 (m)", "位姿与车道", &h_y_},
+      {"z", "Z 高度 (m)", "位姿与车道", &h_z_},
+      {"yaw", "航向角 Yaw (" + au + ")", "位姿与车道", &h_yaw_},
+      {"pitch", "俯仰角 Pitch (" + au + ")", "位姿与车道", &h_pitch_},
+      {"roll", "侧倾角 Roll (" + au + ")", "位姿与车道", &h_roll_},
+      {"lane_off", "车道横向偏离 (m)", "位姿与车道", &h_lane_off_},
+      {"lane_hdg", "车道航向偏差 (" + au + ")", "位姿与车道", &h_lane_hdg_},
+      {"steer_fl", "左前轮转角 (°)", "车轮与悬架", &h_steer_fl_},
+      {"steer_fr", "右前轮转角 (°)", "车轮与悬架", &h_steer_fr_},
+      {"susp_fl", "左前悬架行程 (mm)", "车轮与悬架", &h_susp_[0]},
+      {"susp_fr", "右前悬架行程 (mm)", "车轮与悬架", &h_susp_[1]},
+      {"susp_rl", "左后悬架行程 (mm)", "车轮与悬架", &h_susp_[2]},
+      {"susp_rr", "右后悬架行程 (mm)", "车轮与悬架", &h_susp_[3]},
+  };
+  for (const auto& kv : h_exports_)
+    chans.push_back({"exp:" + kv.first, kv.first + " (CarSim)", "CarSim 导出", &kv.second});
+  for (const auto& kv : h_dbg_)
+    chans.push_back({"dbg:" + kv.first, kv.first + " (算法)", "算法 self.debug", &kv.second});
+
+  auto find_chan = [&](const std::string& id) -> const PlotChan* {
+    for (const auto& c : chans)
+      if (c.id == id) return &c;
+    return nullptr;
+  };
+  auto label_of = [&](const std::string& id) -> std::string {
+    if (const PlotChan* c = find_chan(id)) return c->label;
+    if (id.rfind("exp:", 0) == 0) return id.substr(4) + " (CarSim)";
+    if (id.rfind("dbg:", 0) == 0) return id.substr(4) + " (算法)";
+    return id;
+  };
+
+  if (custom_plots_.empty()) custom_plots_.push_back({"t", {"speed"}, false, true, true});
+
+  ImGui::BeginChild("cplot_grid", ImVec2(0, 0), ImGuiChildFlags_None);
+  const ImVec2 avail = ImGui::GetContentRegionAvail();
+  const float gap_x = ImGui::GetStyle().ItemSpacing.x;
+  const float gap_y = ImGui::GetStyle().ItemSpacing.y;
+  const int n_plots = static_cast<int>(custom_plots_.size());
+  int cols = 1;
+  if (plot_cols_ > 0) {
+    cols = std::min(plot_cols_, n_plots);
+  } else if (n_plots == 1) {
+    cols = 1;
+  } else if (n_plots == 2) {
+    cols = avail.x > fs * 44.0f ? 2 : 1;
+  } else if (n_plots <= 4) {
+    cols = avail.x > fs * 42.0f ? 2 : 1;
+  } else {
+    cols = avail.x > fs * 66.0f ? 3 : (avail.x > fs * 40.0f ? 2 : 1);
+  }
+  const int rows = (n_plots + cols - 1) / cols;
+  const float min_card_h = plot_only_ ? fs * 14.0f : fs * 11.5f;
+  const float fit_h = (avail.y - gap_y * (rows - 1)) / static_cast<float>(rows);
+  const float card_h = std::max(min_card_h, fit_h);
+  // Account for vertical scrollbar width when cards overflow vertically.
+  const float total_h = rows * card_h + (rows - 1) * gap_y;
+  const float sb_w = total_h > avail.y + 1.0f ? ImGui::GetStyle().ScrollbarSize + 2.0f : 0.0f;
+  const float card_w = std::max(fs * 16.0f, (avail.x - sb_w - gap_x * (cols - 1)) / static_cast<float>(cols));
+
+  int remove_idx = -1;
+  bool dirty_prefs = false;
+  static std::vector<float> px, py;
+
+  for (int idx = 0; idx < n_plots; ++idx) {
+    if (idx % cols != 0) ImGui::SameLine();
+    CustomPlotCfg& cfg = custom_plots_[static_cast<size_t>(idx)];
+    if (cfg.y_ids.empty()) cfg.y_ids.push_back("speed");
+
+    ImGui::PushID(idx);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, p.card);
+    ImGui::PushStyleColor(ImGuiCol_Border, p.card_border);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f * sc);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * sc, 6 * sc));
+    ImGui::BeginChild("##cpcard", ImVec2(card_w, card_h),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+    // Compact CarSim-style axis control bar: X selector <-> Y multi-selector + 1:1 / AutoFit / Close.
+    const std::string x_lbl = label_of(cfg.x_id);
+    std::string y_btn_lbl = label_of(cfg.y_ids[0]);
+    if (cfg.y_ids.size() > 1) y_btn_lbl += Fmt(" +%d", static_cast<int>(cfg.y_ids.size()) - 1);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6 * sc, 2 * sc));
+    const float ctrl_right_w = fs * (n_plots > 1 ? 6.6f : 4.8f);
+    const float picker_avail = std::max(fs * 10.0f, ImGui::GetContentRegionAvail().x - ctrl_right_w - fs * 2.4f);
+    const float x_w = std::clamp(picker_avail * 0.44f, fs * 5.5f, fs * 13.5f);
+    const float y_w = std::clamp(picker_avail - x_w, fs * 6.0f, fs * 15.5f);
+
+    // X-axis picker button
+    if (ImGui::Button(Fmt("X: %s  " ICON_FA_CARET_DOWN "##xbtn", x_lbl.c_str()).c_str(), ImVec2(x_w, 0))) {
+      plot_var_filter_.clear();
+      ImGui::OpenPopup("xpick");
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("横坐标 (X 轴)：%s\n点击更换任意遥测 / CarSim 导出 / 调试变量", x_lbl.c_str());
+
+    // Swap X <-> Y[0]
+    ImGui::SameLine(0, 3 * sc);
+    if (ImGui::Button(ICON_FA_ARROW_RIGHT_ARROW_LEFT "##swap")) {
+      std::swap(cfg.x_id, cfg.y_ids[0]);
+      if (cfg.x_id == "t") cfg.equal_aspect = false;
+      dirty_prefs = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("互换横纵坐标变量");
+
+    // Y-axis multi-picker button
+    ImGui::SameLine(0, 3 * sc);
+    if (ImGui::Button(Fmt("Y: %s  " ICON_FA_CARET_DOWN "##ybtn", y_btn_lbl.c_str()).c_str(), ImVec2(y_w, 0))) {
+      plot_var_filter_.clear();
+      ImGui::OpenPopup("ypick");
+    }
+    if (ImGui::IsItemHovered()) {
+      std::string tip = "纵坐标 (Y 轴，支持多选叠加)：";
+      for (const auto& yid : cfg.y_ids) tip += "\n  · " + label_of(yid);
+      ImGui::SetTooltip("%s", tip.c_str());
+    }
+
+    // Right mini toggles: 1:1 equal aspect, AutoFit, Close
+    const float r_start = ImGui::GetWindowContentRegionMax().x - ctrl_right_w;
+    if (r_start > ImGui::GetCursorPosX()) ImGui::SameLine(r_start);
+    else ImGui::SameLine(0, 4 * sc);
+
+    if (cfg.equal_aspect) {
+      ImGui::PushStyleColor(ImGuiCol_Button, ui::WithAlpha(p.accent, ui::IsDark() ? 0.30f : 0.18f));
+      ImGui::PushStyleColor(ImGuiCol_Text, p.accent);
+    }
+    if (ImGui::Button("1:1##eq")) {
+      cfg.equal_aspect = !cfg.equal_aspect;
+      dirty_prefs = true;
+    }
+    if (cfg.equal_aspect) ImGui::PopStyleColor(2);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("1:1 等比例坐标（适合 X-Y 平面轨迹图）");
+
+    ImGui::SameLine(0, 3 * sc);
+    if (cfg.auto_fit) {
+      ImGui::PushStyleColor(ImGuiCol_Button, ui::WithAlpha(p.accent, ui::IsDark() ? 0.28f : 0.16f));
+      ImGui::PushStyleColor(ImGuiCol_Text, p.accent);
+    }
+    if (ImGui::Button(cfg.auto_fit ? ICON_FA_EXPAND "##af" : ICON_FA_LOCK "##af")) {
+      cfg.auto_fit = !cfg.auto_fit;
+      dirty_prefs = true;
+    }
+    if (cfg.auto_fit) ImGui::PopStyleColor(2);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", cfg.auto_fit ? "自动缩放（开启）：点击暂停自动缩放，方便框选/滚轮放大细节"
+                                           : "手动缩放（已锁定）：左键拖曳平移、右键框选放大、双击复位；点击恢复自动缩放");
+
+    if (n_plots > 1) {
+      ImGui::SameLine(0, 3 * sc);
+      if (ImGui::Button(ICON_FA_XMARK "##rm")) remove_idx = idx;
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("关闭此图表");
+    }
+    ImGui::PopStyleVar();
+
+    // X-axis variable picker popup (searchable + grouped)
+    if (ImGui::BeginPopup("xpick")) {
+      ImGui::SetNextItemWidth(fs * 17.5f);
+      if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+      InputStrHint("##xf", ICON_FA_MAGNIFYING_GLASS " 搜索横坐标变量...", plot_var_filter_);
+      ImGui::Separator();
+      ImGui::BeginChild("xlist", ImVec2(fs * 17.5f, fs * 17.0f));
+      const char* last_grp = nullptr;
+      for (const auto& c : chans) {
+        if (!ContainsIcase(c.label, plot_var_filter_) && !ContainsIcase(c.id, plot_var_filter_) &&
+            !ContainsIcase(c.group, plot_var_filter_))
+          continue;
+        if (!last_grp || std::string(last_grp) != c.group) {
+          last_grp = c.group;
+          ImGui::PushStyleColor(ImGuiCol_Text, p.accent);
+          ImGui::TextUnformatted(c.group);
+          ImGui::PopStyleColor();
+        }
+        const bool sel = cfg.x_id == c.id;
+        if (ImGui::Selectable(("  " + c.label + "##" + c.id).c_str(), sel)) {
+          cfg.x_id = c.id;
+          const bool is_xy = (c.id == "x" && !cfg.y_ids.empty() && cfg.y_ids[0] == "y") ||
+                             (c.id == "exp:Xo" && !cfg.y_ids.empty() && cfg.y_ids[0] == "exp:Yo");
+          if (is_xy) cfg.equal_aspect = true;
+          else if (c.id == "t") cfg.equal_aspect = false;
+          dirty_prefs = true;
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      ImGui::EndChild();
+      ImGui::EndPopup();
+    }
+
+    // Y-axis multi-variable picker popup (searchable + grouped checkboxes)
+    if (ImGui::BeginPopup("ypick")) {
+      ImGui::SetNextItemWidth(fs * 14.0f);
+      if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+      InputStrHint("##yf", ICON_FA_MAGNIFYING_GLASS " 搜索纵坐标变量...", plot_var_filter_);
+      ImGui::SameLine();
+      if (ImGui::SmallButton("仅留首项") && cfg.y_ids.size() > 1) {
+        cfg.y_ids.resize(1);
+        dirty_prefs = true;
+      }
+      ImGui::TextColored(p.text_dim, "已选 %d 条纵轴曲线（可多选叠加）", static_cast<int>(cfg.y_ids.size()));
+      ImGui::Separator();
+      ImGui::BeginChild("ylist", ImVec2(fs * 19.0f, fs * 17.5f));
+      const char* last_grp = nullptr;
+      for (const auto& c : chans) {
+        if (!ContainsIcase(c.label, plot_var_filter_) && !ContainsIcase(c.id, plot_var_filter_) &&
+            !ContainsIcase(c.group, plot_var_filter_))
+          continue;
+        if (!last_grp || std::string(last_grp) != c.group) {
+          last_grp = c.group;
+          ImGui::PushStyleColor(ImGuiCol_Text, p.accent);
+          ImGui::TextUnformatted(c.group);
+          ImGui::PopStyleColor();
+        }
+        auto it = std::find(cfg.y_ids.begin(), cfg.y_ids.end(), c.id);
+        bool checked = it != cfg.y_ids.end();
+        if (ImGui::Checkbox((c.label + "##y_" + c.id).c_str(), &checked)) {
+          if (checked && it == cfg.y_ids.end()) {
+            cfg.y_ids.push_back(c.id);
+            const bool is_xy = (cfg.x_id == "x" && c.id == "y") || (cfg.x_id == "exp:Xo" && c.id == "exp:Yo");
+            if (is_xy && cfg.y_ids.size() == 1) cfg.equal_aspect = true;
+            dirty_prefs = true;
+          } else if (!checked && it != cfg.y_ids.end() && cfg.y_ids.size() > 1) {
+            cfg.y_ids.erase(it);
+            dirty_prefs = true;
+          }
+        }
+      }
+      ImGui::EndChild();
+      ImGui::EndPopup();
+    }
+
+    // Main interactive ImPlot canvas
+    const ImVec2 plot_sz = ImGui::GetContentRegionAvail();
+    ImPlotFlags pflags = ImPlotFlags_Crosshairs;
+    if (cfg.equal_aspect) pflags |= ImPlotFlags_Equal;
+    if (cfg.y_ids.size() <= 1) pflags |= ImPlotFlags_NoLegend;
+    const ImPlotAxisFlags axf = cfg.auto_fit ? ImPlotAxisFlags_AutoFit : ImPlotAxisFlags_None;
+    const std::string y_axis_lbl = cfg.y_ids.size() == 1 ? label_of(cfg.y_ids[0]) : std::string();
+    ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.05f, 0.08f));
+    if (ImPlot::BeginPlot(Fmt("##cp_%d", idx).c_str(), plot_sz, pflags)) {
+      ImPlot::SetupAxes(x_lbl.c_str(), y_axis_lbl.empty() ? nullptr : y_axis_lbl.c_str(), axf, axf);
+      if (cfg.y_ids.size() > 1) ImPlot::SetupLegend(ImPlotLocation_NorthWest, ImPlotLegendFlags_Horizontal);
+
+      const PlotChan* xc = find_chan(cfg.x_id);
+      const bool is_time = cfg.x_id == "t";
+      if (xc && xc->vec && xc->vec->size() >= 2) {
+        const SlidingVec& xv = *xc->vec;
+        const size_t nx = xv.size();
+        for (size_t yi = 0; yi < cfg.y_ids.size(); ++yi) {
+          const PlotChan* yc = find_chan(cfg.y_ids[yi]);
+          if (!yc || !yc->vec || yc->vec->size() < 2) continue;
+          const SlidingVec& yv = *yc->vec;
+          const size_t ny = yv.size();
+          const size_t m = std::min(nx, ny);
+          const size_t ox = nx - m, oy = ny - m;
+          px.clear();
+          py.clear();
+          px.reserve(m);
+          py.reserve(m);
+          float ymin = 1e30f;
+          for (size_t k = 0; k < m; ++k) {
+            const float vx = xv[ox + k], vy = yv[oy + k];
+            if (std::isfinite(vx) && std::isfinite(vy)) {
+              px.push_back(vx);
+              py.push_back(vy);
+              ymin = std::min(ymin, vy);
+            }
+          }
+          if (px.size() < 2) continue;
+          const ImVec4 col = ImPlot::GetColormapColor(static_cast<int>(yi % 6));
+          const std::string slbl = yc->label;
+          if (is_time && cfg.y_ids.size() == 1 && cfg.shaded) {
+            ImPlotSpec shade;
+            shade.FillColor = col;
+            shade.FillAlpha = ui::IsDark() ? 0.15f : 0.11f;
+            ImPlot::PlotShaded(slbl.c_str(), px.data(), py.data(), static_cast<int>(px.size()),
+                               ymin >= 0.0f ? 0.0 : static_cast<double>(ymin), shade);
+          }
+          ImPlotSpec lspec;
+          lspec.LineWeight = 2.0f;
+          lspec.LineColor = col;
+          ImPlot::PlotLine(slbl.c_str(), px.data(), py.data(), static_cast<int>(px.size()), lspec);
+          // On non-time X-Y plots (trajectory / phase portrait / handling diagram), highlight the live operating point.
+          if (!is_time) {
+            ImPlotSpec mspec;
+            mspec.Marker = ImPlotMarker_Circle;
+            mspec.MarkerSize = 5.5f * sc;
+            mspec.MarkerFillColor = col;
+            mspec.MarkerLineColor = ImVec4(1, 1, 1, 0.95f);
+            ImPlot::PlotScatter(Fmt("##cur_%zu", yi).c_str(), &px.back(), &py.back(), 1, mspec);
+          }
+        }
+      }
+      ImPlot::EndPlot();
+    }
+    ImPlot::PopStyleVar();
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    ImGui::PopID();
+  }
+
+  if (remove_idx >= 0 && custom_plots_.size() > 1) {
+    custom_plots_.erase(custom_plots_.begin() + remove_idx);
+    dirty_prefs = true;
+  }
+  if (dirty_prefs) SavePrefs();
+  ImGui::EndChild();
 }
 
 void App::DrawVehicleState() {

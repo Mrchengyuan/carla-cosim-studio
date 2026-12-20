@@ -127,6 +127,8 @@ class App {
   void BuildDefaultLayout(unsigned int dock_id, ImVec2 size, float fs);
   void DrawDrawTab();
   void DrawPlots();
+  void DrawCustomPlots();
+  void SetPlotOnly(bool on);
   void DrawVehicleState();
   void DrawSceneTab();
   void DrawSceneBev(const json& sc, ImVec2 size);
@@ -421,13 +423,38 @@ class App {
   bool ident_pending_ = false;
   int draw_mag_ = 0;                 // 轨迹 tab's lateral magnification: 0 = fit the lane
   json collect_stats_ = json::object();
-  static constexpr int kHist = 900;
+  static constexpr int kHist = 2000;
   // h_thr_, h_brk_, h_u3_: the first three values control() returned (imports 1-3);
   // h_steer_*: front wheel angles, + = left (CarSim's sign).
   SlidingVec h_t_, h_speed_, h_steer_fl_, h_steer_fr_, h_rt_, h_susp_[4], h_thr_, h_brk_, h_u3_;
+  SlidingVec h_x_, h_y_, h_z_, h_yaw_, h_pitch_, h_roll_, h_lane_off_, h_lane_hdg_, h_ctrl_ms_;
+  // CarSim export variables (Vx, Vy, Ax, Ay, AVz, Beta, ...) streamed per frame for X-Y plotting.
+  std::vector<std::pair<std::string, SlidingVec>> h_exports_;
   // The algorithm's self.debug values over time (a series per name, in the order they came; NaN: not given).
   std::vector<std::pair<std::string, SlidingVec>> h_dbg_;
   std::set<std::string> dbg_hidden_;
+  // CarSim-style custom X-Y plotter workspace state (in the 曲线 tab).
+  struct CustomPlotCfg {
+    std::string x_id = "t";
+    std::vector<std::string> y_ids = {"speed"};
+    bool equal_aspect = false;
+    bool auto_fit = true;
+    bool shaded = true;
+  };
+  int plot_mode_ = 0;  // 0: default telemetry dashboard, 1: CarSim custom X-Y workbench
+  int plot_cols_ = 0;  // 0: auto grid, 1/2/3: fixed columns
+  std::vector<CustomPlotCfg> custom_plots_ = {
+      {"t", {"speed"}, false, true, true},
+      {"x", {"y"}, true, true, false},
+      {"u3", {"steer_fl", "steer_fr"}, false, true, false},
+      {"t", {"susp_fl", "susp_fr", "susp_rl", "susp_rr"}, false, true, false},
+  };
+  std::string plot_var_filter_;
+  bool plot_only_ = false;
+  bool plot_only_had_view_ = false;
+  bool plot_only_had_log_ = true;
+  bool plot_only_had_compare_ = false;
+  bool plot_only_focus_ = false;
   // The .sim's imports as the last telemetry had them: [油门, 制动, 方向盘] (the
   // default 3, and always with CARLA dynamics) or else shown as 导入 1 ... n.
   int n_imports_ = 3;

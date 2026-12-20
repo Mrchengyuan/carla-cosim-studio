@@ -213,9 +213,9 @@ void App::FrameBody() {
     backend_problem_ = "后端进程意外退出（" + plat::ExitDescription(backend_proc_) +
                        "）。如果 CARLA 也退出了，先重新启动 CARLA。出错记录在桥接目录的 backend.log，重启后保存为 backend.prev.log。";
   }
-  // The centre viewport shows the ego camera as soon as there is an ego.
+  // The centre viewport shows the ego camera as soon as there is an ego (unless in Plot-Only mode).
   const int ego = world_.value("ego_id", 0);
-  if (view_auto_ && carla_connected_ && ego && ego != view_auto_ego_ && !view_on_ && busy_.empty() && tour_dir_.empty()) {
+  if (view_auto_ && !plot_only_ && carla_connected_ && ego && ego != view_auto_ego_ && !view_on_ && busy_.empty() && tour_dir_.empty()) {
     view_auto_ego_ = ego;
     StartView();
   }
@@ -315,7 +315,18 @@ void App::DrawPanels(float fs) {
     if (panel(ICON_FA_FOLDER_TREE "  工程###nav", &nav_open_, p.panel, no_pad, 0, "dock:nav", false)) DrawNav();
     ImGui::End();
   }
-  if (view_open_) {
+  if (plot_only_) {
+    bool keep_plot_only = true;
+    if (panel(ICON_FA_CHART_LINE "  曲线（纯曲线模式）###viewport", &keep_plot_only, p.panel,
+              ImVec2(fs * 0.5f, fs * 0.3f), ImGuiWindowFlags_NoScrollbar, "dock:viewport", plot_only_focus_)) {
+      ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(7 * ui::Scale(), 6 * ui::Scale()));
+      DrawPlots();
+      ImGui::PopStyleVar();
+    }
+    ImGui::End();
+    plot_only_focus_ = false;
+    if (!keep_plot_only) SetPlotOnly(false);
+  } else if (view_open_) {
     if (panel(ICON_FA_VIDEO "  画面###viewport", &view_open_, p.bg, no_pad,
               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse, "dock:viewport", false)) {
       const ImVec2 av = ImGui::GetContentRegionAvail();
@@ -324,7 +335,9 @@ void App::DrawPanels(float fs) {
     ImGui::End();
   }
   // Bottom panels (Ctrl+L shows / hides all five). dock_tab_select_: bring one to the front.
-  if (dock_tab_select_ >= 0 && dock_tab_select_ < 5) {
+  if (dock_tab_select_ == 0 && plot_only_) {
+    plot_only_focus_ = true;
+  } else if (dock_tab_select_ >= 0 && dock_tab_select_ < 5) {
     log_open_ = true;
     bottom_open_[dock_tab_select_] = true;
   }
@@ -339,7 +352,7 @@ void App::DrawPanels(float fs) {
     const B bs[] = {{0, ICON_FA_CHART_LINE "  曲线###plots", "dock:plots"}, {1, ICON_FA_GAUGE_HIGH "  车辆状态###vstate", "dock:vstate"},
                     {3, scene_label, "dock:scene"}, {4, ICON_FA_ROUTE "  轨迹###draw", "dock:draw"}, {2, out_label, "dock:log"}};
     for (const B& b : bs) {
-      if (!bottom_open_[b.i]) continue;
+      if (!bottom_open_[b.i] || (plot_only_ && b.i == 0)) continue;
       const bool shown = panel(b.name.c_str(), &bottom_open_[b.i], p.panel, pad, ImGuiWindowFlags_NoScrollbar, b.target,
                                dock_tab_select_ == b.i);
       if (shown) {
@@ -356,8 +369,8 @@ void App::DrawPanels(float fs) {
       }
       ImGui::End();
     }
-    // All five closed one by one: the group is hidden (Ctrl+L brings them back).
-    if (!bottom_open_[0] && !bottom_open_[1] && !bottom_open_[2] && !bottom_open_[3] && !bottom_open_[4]) {
+    // All visible bottom tabs closed one by one: the group is hidden (Ctrl+L brings them back).
+    if ((!bottom_open_[0] || plot_only_) && !bottom_open_[1] && !bottom_open_[2] && !bottom_open_[3] && !bottom_open_[4]) {
       log_open_ = false;
       for (bool& b : bottom_open_) b = true;
     }
@@ -380,6 +393,35 @@ void App::DrawPanels(float fs) {
 }
 
 // --------------------------------------------------------------------------
+void App::SetPlotOnly(bool on) {
+  if (plot_only_ == on) return;
+  plot_only_ = on;
+  if (on) {
+    plot_only_had_view_ = view_on_;
+    plot_only_had_log_ = log_open_;
+    plot_only_had_compare_ = compare_open_;
+    if (view_on_) {
+      Call("view_stop", json::object(), nullptr);
+      view_on_ = false;
+      view_auto_ = false;
+    }
+    view_open_ = false;
+    // Collapse the bottom dock so CentralNode ("###viewport") expands to 100% height for full-screen plots.
+    log_open_ = false;
+    compare_open_ = false;
+    plot_only_focus_ = true;
+  } else {
+    view_open_ = true;
+    log_open_ = plot_only_had_log_;
+    compare_open_ = plot_only_had_compare_;
+    if (plot_only_had_view_ && carla_connected_ && world_.value("ego_id", 0) != 0 && !view_on_) {
+      view_auto_ = true;
+      StartView();
+    }
+    plot_only_had_view_ = false;
+  }
+}
+
 void App::HandleShortcuts() {
   const ImGuiIO& io = ImGui::GetIO();
   // Also while a text field has focus (text fields use neither chord): Ctrl+S
@@ -388,6 +430,7 @@ void App::HandleShortcuts() {
     SaveConfig(cfg_path_.empty() ? std::string("cosim_config.json") : cfg_path_);
   if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_L, false)) log_open_ = !log_open_;
   if (io.WantTextInput) return;
+  if (ImGui::IsKeyPressed(ImGuiKey_F9, false)) SetPlotOnly(!plot_only_);
   const bool can_run = !Running() && carla_connected_ && busy_.empty();
   if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
     if (io.KeyShift) {
@@ -478,10 +521,15 @@ void App::DrawMenuBar() {
   if (!view_menu) ui::RecordTarget("menu:视图");
   if (view_menu) {
     ImGui::MenuItem(ICON_FA_FOLDER_TREE "  工程", nullptr, &nav_open_);
-    ImGui::MenuItem(ICON_FA_VIDEO "  画面", nullptr, &view_open_);
+    bool show_view = view_open_ && !plot_only_;
+    if (ImGui::MenuItem(ICON_FA_VIDEO "  画面", nullptr, &show_view)) {
+      if (plot_only_) SetPlotOnly(false);
+      else view_open_ = show_view;
+    }
     ImGui::MenuItem(ICON_FA_SLIDERS "  属性面板", nullptr, &monitor_open_);
     ImGui::MenuItem(ICON_FA_CODE_COMPARE "  运行对比图", nullptr, &compare_open_);
     ImGui::MenuItem(ICON_FA_TABLE_COLUMNS "  底部面板（曲线 / 状态 / 场景 / 轨迹 / 输出）", "Ctrl+L", &log_open_);
+    if (ImGui::MenuItem(ICON_FA_CHART_AREA "  纯曲线模式（隐藏画面）", "F9", plot_only_)) SetPlotOnly(!plot_only_);
     if (ImGui::BeginMenu(ICON_FA_LAYER_GROUP "  底部面板的页签")) {
       static const char* kNames[] = {"曲线", "车辆状态", "输出", "场景", "轨迹"};
       for (int i : {0, 1, 3, 4, 2})
@@ -491,7 +539,10 @@ void App::DrawMenuBar() {
         }
       ImGui::EndMenu();
     }
-    if (ImGui::MenuItem(ICON_FA_TABLE_CELLS_LARGE "  恢复默认布局")) layout_reset_ = true;
+    if (ImGui::MenuItem(ICON_FA_TABLE_CELLS_LARGE "  恢复默认布局")) {
+      if (plot_only_) SetPlotOnly(false);
+      layout_reset_ = true;
+    }
     ui::RecordTarget("menu:layout_reset");
     if (ImGui::MenuItem(ICON_FA_VIDEO "  实时画面", nullptr, view_on_, world_.value("ego_id", 0) != 0)) {
       if (view_on_) { Call("view_stop", json::object(), nullptr); view_on_ = false; view_auto_ = false; }
@@ -551,7 +602,8 @@ void App::DrawAbout() {
     ImGui::Separator();
     if (ImGui::BeginTable("keys", 2, ImGuiTableFlags_SizingFixedFit)) {
       static const char* kKeys[][2] = {{"F5", "运行 / 继续"}, {"F6", "暂停"}, {"F10", "单步（暂停时）"},
-                                       {"Shift+F5", "停止"}, {"Ctrl+S", "保存配置"}, {"Ctrl+L", "显示 / 隐藏底部面板"},
+                                       {"Shift+F5", "停止"}, {"F9", "纯曲线模式（隐藏 / 恢复 3D 画面）"},
+                                       {"Ctrl+S", "保存配置"}, {"Ctrl+L", "显示 / 隐藏底部面板"},
                                        {"W A S D", "键盘驾驶"}};
       for (const auto& k : kKeys) {
         ImGui::TableNextRow();
@@ -724,6 +776,13 @@ void App::DrawToolbar() {
   const bool dirty = ConfigDirty();
   if (ui::ToolButton(ICON_FA_FLOPPY_DISK, dirty ? "保存*" : "保存", dirty ? p.warning : p.text_dim, "保存当前配置 (Ctrl+S)", bh))
     SaveConfig(cfg_path_.empty() ? std::string("cosim_config.json") : cfg_path_);
+  ImGui::SameLine();
+  if (ui::ToolButton(plot_only_ ? ICON_FA_VIDEO : ICON_FA_CHART_AREA, plot_only_ ? "恢复画面" : "纯曲线", p.accent,
+                     plot_only_ ? "退出纯曲线模式，恢复 3D 视口画面 (F9)" : "隐藏并暂停 3D 画面，曲线工作台铺满中央区域 (F9)", bh,
+                     plot_only_)) {
+    SetPlotOnly(!plot_only_);
+  }
+  ui::RecordTarget("toolbar:plot_only");
   ui::ToolSeparator(bh);
 
   // Workflow tabs: jump straight to the page of each step ("场景": what the

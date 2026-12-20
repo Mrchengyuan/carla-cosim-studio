@@ -272,6 +272,30 @@ void App::Init(int argc, char** argv) {
   }
   dark_ = prefs_.value("dark_theme", true);
   ui_scale_ = std::clamp(prefs_.value("ui_scale", 1.0f), 0.85f, 1.4f);
+  if (tour_dir_.empty()) {
+    if (prefs_.contains("plot_mode") && prefs_["plot_mode"].is_number_integer())
+      plot_mode_ = std::clamp(prefs_["plot_mode"].get<int>(), 0, 1);
+    if (prefs_.contains("plot_cols") && prefs_["plot_cols"].is_number_integer())
+      plot_cols_ = std::clamp(prefs_["plot_cols"].get<int>(), 0, 3);
+    if (prefs_.contains("custom_plots") && prefs_["custom_plots"].is_array() && !prefs_["custom_plots"].empty()) {
+      std::vector<CustomPlotCfg> loaded;
+      for (const json& item : prefs_["custom_plots"]) {
+        if (!item.is_object() || loaded.size() >= 8) continue;
+        CustomPlotCfg cfg;
+        cfg.x_id = item.value("x", std::string("t"));
+        cfg.y_ids.clear();
+        if (item.contains("y") && item["y"].is_array())
+          for (const json& yv : item["y"])
+            if (yv.is_string() && !yv.get<std::string>().empty()) cfg.y_ids.push_back(yv.get<std::string>());
+        if (cfg.y_ids.empty()) cfg.y_ids.push_back("speed");
+        cfg.equal_aspect = item.value("equal", false);
+        cfg.auto_fit = item.value("autofit", true);
+        cfg.shaded = item.value("shaded", true);
+        loaded.push_back(std::move(cfg));
+      }
+      if (!loaded.empty()) custom_plots_ = std::move(loaded);
+    }
+  }
 
   std::string last = prefs_.value("last_config", std::string());
   if (!last.empty()) {
@@ -294,6 +318,14 @@ void App::SavePrefs() {
   if (!tour_dir_.empty()) return;  // a scripted tour never changes the user's settings
   prefs_["dark_theme"] = dark_;
   prefs_["ui_scale"] = ui_scale_;
+  prefs_["plot_mode"] = plot_mode_;
+  prefs_["plot_cols"] = plot_cols_;
+  json cp = json::array();
+  for (const auto& c : custom_plots_) {
+    cp.push_back({{"x", c.x_id}, {"y", c.y_ids}, {"equal", c.equal_aspect},
+                  {"autofit", c.auto_fit}, {"shaded", c.shaded}});
+  }
+  prefs_["custom_plots"] = std::move(cp);
   // What the launcher passed (e.g. port 3000 for the modified CARLA, --light,
   // --config) is for this session only, unless the user changed it on the page.
   json out = prefs_;
@@ -810,7 +842,10 @@ void App::StartRun(const json& over, std::function<void(bool, const json&, const
     }
     // Only once the run has started: a refused start (e.g. a typo in the
     // controller) keeps the last run's curves, trail and scene to compare with.
-    for (auto* h : {&h_t_, &h_speed_, &h_steer_fl_, &h_steer_fr_, &h_rt_, &h_thr_, &h_brk_, &h_u3_}) h->clear();
+    for (auto* h : {&h_t_, &h_speed_, &h_steer_fl_, &h_steer_fr_, &h_rt_, &h_thr_, &h_brk_, &h_u3_,
+                    &h_x_, &h_y_, &h_z_, &h_yaw_, &h_pitch_, &h_roll_, &h_lane_off_, &h_lane_hdg_, &h_ctrl_ms_})
+      h->clear();
+    h_exports_.clear();
     h_dbg_.clear();
     for (auto& h : h_susp_) h.clear();
     trail_x_.clear();
@@ -1179,12 +1214,35 @@ void App::OnEvent(const json& ev) {
         for (auto& e : kv.value()) if (e.is_null()) e = 0.0;
     }
     const json& d = last_tel_;
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
     h_t_.push(d.value("t", 0.0f), kHist);
     const json& loc = RefArr(d, "location");
+    const json& rot = RefArr(d, "rotation");
     if (loc.size() >= 2) {
       trail_x_.push(static_cast<float>(appui::NumAt(loc, 0)), 6000);
       trail_y_.push(static_cast<float>(appui::NumAt(loc, 1)), 6000);
     }
+    // Prefer CarSim global ego pose (origin = spawn point, y left) when scene carries it.
+    const json& eg = last_scene_.is_object() ? RefObj(last_scene_, "ego") : kEmptyObject;
+    auto eg_or = [&](const char* k, float fallback) {
+      auto it = eg.find(k);
+      return it != eg.end() && it->is_number() ? it->get<float>() : fallback;
+    };
+    h_x_.push(eg_or("X", loc.size() > 0 ? static_cast<float>(appui::NumAt(loc, 0)) : nan_f), kHist);
+    h_y_.push(eg_or("Y", loc.size() > 1 ? static_cast<float>(appui::NumAt(loc, 1)) : nan_f), kHist);
+    h_z_.push(eg_or("Z", loc.size() > 2 ? static_cast<float>(appui::NumAt(loc, 2)) : nan_f), kHist);
+    h_yaw_.push(eg_or("Yaw", rot.size() > 1 ? static_cast<float>(appui::NumAt(rot, 1)) : nan_f), kHist);
+    h_pitch_.push(eg_or("Pitch", rot.size() > 0 ? static_cast<float>(appui::NumAt(rot, 0)) : nan_f), kHist);
+    h_roll_.push(eg_or("Roll", rot.size() > 2 ? static_cast<float>(appui::NumAt(rot, 2)) : nan_f), kHist);
+    const json& ln = last_scene_.is_object() ? RefObj(last_scene_, "lane") : kEmptyObject;
+    auto ln_num = [&](const char* k) {
+      auto it = ln.find(k);
+      return it != ln.end() && it->is_number() ? it->get<float>() : nan_f;
+    };
+    h_lane_off_.push(ln_num("offset"), kHist);
+    h_lane_hdg_.push(ln_num("heading_err"), kHist);
+    auto cms = d.find("ctrl_ms");
+    h_ctrl_ms_.push(cms != d.end() && cms->is_number() ? cms->get<float>() : nan_f, kHist);
     h_speed_.push(d.value("speed_kmh", 0.0f), kHist);
     h_rt_.push(d.value("rt_factor", 0.0f), kHist);
     // The telemetry has CARLA's wheel angles (+ = right): shown + = left like CarSim's Steer_L1 / Steer_R1.
@@ -1197,17 +1255,29 @@ void App::OnEvent(const json& ev) {
     h_thr_.push(a.size() > 0 ? static_cast<float>(appui::NumAt(a, 0)) : 0.0f, kHist);
     h_brk_.push(a.size() > 1 ? static_cast<float>(appui::NumAt(a, 1)) : 0.0f, kHist);
     h_u3_.push(a.size() > 2 ? static_cast<float>(appui::NumAt(a, 2)) : 0.0f, kHist);
+    // CarSim export variables (Vx, Vy, Ax, Ay, AVz, Beta, ...) for custom X-Y plotting.
+    const json& ex = RefObj(d, "exports");
+    if (!ex.empty())
+      for (const auto& kv : ex.items())
+        if (kv.value().is_number() && h_exports_.size() < 64 &&
+            std::none_of(h_exports_.begin(), h_exports_.end(), [&](const auto& sr) { return sr.first == kv.key(); }))
+          h_exports_.push_back({kv.key(), SlidingVec(h_t_.size() - 1, nan_f)});
+    for (auto& sr : h_exports_) {
+      auto eit = ex.find(sr.first);
+      const bool has = eit != ex.end() && eit->is_number();
+      sr.second.push(has ? eit->get<float>() : nan_f, kHist);
+    }
     // The algorithm's self.debug: a series per name (a new name starts with NaN before it; not given: NaN).
     const json& dbg = RefObj(d, "debug");
     if (!dbg.empty())
       for (const auto& kv : dbg.items())
         if (h_dbg_.size() < 32 &&
             std::none_of(h_dbg_.begin(), h_dbg_.end(), [&](const auto& sr) { return sr.first == kv.key(); }))
-          h_dbg_.push_back({kv.key(), SlidingVec(h_t_.size() - 1, std::numeric_limits<float>::quiet_NaN())});
+          h_dbg_.push_back({kv.key(), SlidingVec(h_t_.size() - 1, nan_f)});
     for (auto& sr : h_dbg_) {
       auto dit = dbg.find(sr.first);
       const bool has = dit != dbg.end() && dit->is_number();
-      sr.second.push(has ? dit->get<float>() : std::numeric_limits<float>::quiet_NaN(), kHist);
+      sr.second.push(has ? dit->get<float>() : nan_f, kHist);
     }
     // In .sim import order: only the default 3 are known to be [油门, 制动, 方向盘角].
     n_imports_ = static_cast<int>(a.size());

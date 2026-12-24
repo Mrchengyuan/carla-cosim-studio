@@ -253,12 +253,16 @@ void App::DrawViewport(float w, float h) {
     }
   }
 
-  // Instrument cluster (bottom-left) and minimap (bottom-right).
+  // Instrument cluster (bottom-left), minimap (bottom-right), and VLA + Safety Shield HUD (top-right).
   // Instruments only where the main pane is large (not in the 2x2 grid).
   if (carla_connected_ && ego && mh > fs * 16 && mw > fs * 20 && !(multi && view_layout_ == 2)) {
     DrawHud(ImVec2(mo.x + fs * 0.7f, me.y - fs * 0.7f));
     const float mm = std::min(fs * 13.5f, std::min(mh * 0.4f, mw * 0.3f));
     if (mw > fs * 42) DrawMinimap(ImVec2(me.x - fs * 0.7f - mm, me.y - fs * 0.7f - mm), mm);
+    if (!last_vla_.empty() && last_vla_.is_object() && mw > fs * 28 && mh > fs * 18) {
+      const float vla_w = std::min(fs * 24.0f, mw * 0.46f);
+      DrawVlaHud(ImVec2(me.x - fs * 0.7f, mo.y + fs * 3.15f), vla_w);
+    }
   }
   float note_y = o.y + fs * 3.0f;
   if (!backend_problem_.empty()) {
@@ -550,3 +554,123 @@ void App::DrawMinimap(ImVec2 tl, float size) {
   }
   dl->PopClipRect();
 }
+
+// Floating top-right glass card displaying Slow-System VLA CoT reasoning & Fast-System Physical Safety Shield status.
+void App::DrawVlaHud(ImVec2 top_right, float max_w) {
+  if (last_vla_.empty() || !last_vla_.is_object()) return;
+  const ui::Palette& p = ui::Colors();
+  const float fs = ImGui::GetFontSize();
+  const float sc = ui::Scale();
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  ImFont* reg = ImGui::GetFont();
+  ImFont* mono = ui::GetFonts().mono ? ui::GetFonts().mono : reg;
+
+  const std::string provider = last_vla_.value("provider", std::string("VLA"));
+  const std::string intent_cn = last_vla_.value("intent_cn", std::string("车道保持"));
+  const std::string reasoning = last_vla_.value("reasoning", std::string());
+  const std::string shield_reason = last_vla_.value("shield_reason", std::string("放行"));
+  const bool shield_en = last_vla_.value("shield_enabled", true);
+  const bool shield_act = last_vla_.value("shield_active", false);
+  const bool hallucinated = last_vla_.value("hallucinated", false);
+  const float lat_ms = last_vla_.value("latency_ms", 0.0f);
+  const float slow_hz = last_vla_.value("slow_hz", 0.0f);
+  const float conf = last_vla_.value("confidence", 0.0f);
+  const float vla_spd = last_vla_.value("vla_speed_kmh", 0.0f);
+  const float safe_spd = last_vla_.value("safe_speed_kmh", 0.0f);
+  const float cbf_m = last_vla_.value("cbf_margin", 10.0f);
+  const float fric = last_vla_.value("friction_ratio", 0.0f);
+  const float dax = last_vla_.value("delta_ax", 0.0f);
+  const float dsteer = last_vla_.value("delta_steer_deg", 0.0f);
+  const float intv_pct = last_vla_.value("intervention_pct", 0.0f);
+
+  const float pad = fs * 0.72f;
+  const float W = std::max(fs * 19.5f, max_w);
+  const float inner_w = W - pad * 2.0f;
+  const float cot_fs = fs * 0.86f;
+  const float cot_wrap = std::max(fs * 8.0f, inner_w - fs * 0.8f);
+  const ImVec2 cot_sz = reasoning.empty()
+      ? ImVec2(0.0f, cot_fs)
+      : reg->CalcTextSizeA(cot_fs, 1e9f, cot_wrap, reasoning.c_str());
+  const float cot_h = std::min(cot_fs * 4.5f, std::max(cot_fs * 1.45f, cot_sz.y + fs * 0.42f));
+  const float H = pad * 2.0f + fs * 6.85f + cot_h;
+
+  const ImVec2 a(top_right.x - W, top_right.y);
+  const ImVec2 b(top_right.x, top_right.y + H);
+  HudPanel(dl, a, b, 10.0f * sc);
+
+  // Accent top highlight border matching Shield status
+  const ImVec4 shield_col = !shield_en ? p.danger : (shield_act ? p.warning : p.success);
+  if (shield_act || !shield_en) {
+    dl->AddRect(a, b, ImGui::GetColorU32(ui::WithAlpha(shield_col, 0.72f)), 10.0f * sc, 0, 1.8f * sc);
+  }
+
+  // Row 1: Provider & slow-loop rate (left) + Shield status pill (right)
+  float y = a.y + pad;
+  const std::string hdr = Fmt(ICON_FA_BRAIN "  %s  ·  %.1f Hz · %.0f ms", provider.c_str(), slow_hz, lat_ms);
+  dl->AddText(reg, fs * 0.88f, ImVec2(a.x + pad, y), ImGui::GetColorU32(kHudText), hdr.c_str());
+
+  const std::string sp_txt = !shield_en
+      ? std::string(ICON_FA_TRIANGLE_EXCLAMATION " 安全盾关闭")
+      : (shield_act ? Fmt(ICON_FA_BOLT " 介入：%s", shield_reason.c_str())
+                    : std::string(ICON_FA_CIRCLE_CHECK " 安全盾放行"));
+  const float sp_fs = fs * 0.80f;
+  const ImVec2 sp_sz = reg->CalcTextSizeA(sp_fs, inner_w * 0.56f, 0.0f, sp_txt.c_str());
+  const float pill_w = std::min(inner_w * 0.56f, sp_sz.x + fs * 0.85f);
+  const float pill_h = fs * 1.28f;
+  const ImVec2 pa(b.x - pad - pill_w, y - fs * 0.12f);
+  const ImVec2 pb(b.x - pad, pa.y + pill_h);
+  dl->AddRectFilled(pa, pb, ImGui::GetColorU32(ui::WithAlpha(shield_col, 0.22f)), pill_h * 0.5f);
+  dl->AddRect(pa, pb, ImGui::GetColorU32(ui::WithAlpha(shield_col, 0.65f)), pill_h * 0.5f);
+  dl->PushClipRect(pa, pb, true);
+  dl->AddText(reg, sp_fs, ImVec2(pa.x + fs * 0.42f, pa.y + (pill_h - sp_fs) * 0.48f),
+              ImGui::GetColorU32(shield_col), sp_txt.c_str());
+  dl->PopClipRect();
+
+  // Divider
+  y += fs * 1.50f;
+  dl->AddLine(ImVec2(a.x + pad, y), ImVec2(b.x - pad, y), ImGui::GetColorU32(kHudBorder));
+  y += fs * 0.42f;
+
+  // Row 2: Intent + Speed target vs safe + Confidence
+  const std::string row2 = Fmt("意图：%s%s   |   目标 %.0f → %.0f km/h   |   置信 %.0f%%",
+                               intent_cn.c_str(), hallucinated ? " [幻觉]" : "",
+                               vla_spd, safe_spd, conf * 100.0f);
+  dl->PushClipRect(ImVec2(a.x + pad, y), ImVec2(b.x - pad, y + fs * 1.3f), true);
+  dl->AddText(reg, fs * 0.84f, ImVec2(a.x + pad, y),
+              ImGui::GetColorU32(hallucinated ? p.danger : ImVec4(0.84f, 0.62f, 1.0f, 1.0f)), row2.c_str());
+  dl->PopClipRect();
+  y += fs * 1.35f;
+
+  // Row 3: Wrapped Chain-of-Thought reasoning box
+  const ImVec2 ca(a.x + pad, y);
+  const ImVec2 cb(b.x - pad, y + cot_h);
+  dl->AddRectFilled(ca, cb, ImGui::GetColorU32(ImVec4(1, 1, 1, 0.045f)), 5.0f * sc);
+  dl->PushClipRect(ca, cb, true);
+  dl->AddText(reg, cot_fs, ImVec2(ca.x + fs * 0.4f, ca.y + fs * 0.16f), ImGui::GetColorU32(kHudText),
+              reasoning.c_str(), nullptr, inner_w - fs * 0.8f);
+  dl->PopClipRect();
+  y += cot_h + fs * 0.50f;
+
+  // Row 4: Dual safety gauges — CBF Margin (left) and Kamm Friction Circle Ratio (right)
+  const float half_w = (inner_w - fs * 0.8f) * 0.5f;
+  auto draw_bar = [&](float x0, const char* lbl, const std::string& val_s, float frac, const ImVec4& col) {
+    dl->AddText(reg, fs * 0.78f, ImVec2(x0, y), ImGui::GetColorU32(kHudDim), lbl);
+    const ImVec2 vs = mono->CalcTextSizeA(fs * 0.78f, 1e9f, 0, val_s.c_str());
+    dl->AddText(mono, fs * 0.78f, ImVec2(x0 + half_w - vs.x, y), ImGui::GetColorU32(col), val_s.c_str());
+    const float by0 = y + fs * 1.05f, by1 = by0 + fs * 0.42f;
+    dl->AddRectFilled(ImVec2(x0, by0), ImVec2(x0 + half_w, by1), ImGui::GetColorU32(ImVec4(1, 1, 1, 0.10f)), 3.0f * sc);
+    const float f = std::clamp(frac, 0.0f, 1.0f);
+    if (f > 0.01f)
+      dl->AddRectFilled(ImVec2(x0, by0), ImVec2(x0 + half_w * f, by1), ImGui::GetColorU32(col), 3.0f * sc);
+  };
+  const ImVec4 cbf_col = cbf_m < 0.0f ? p.danger : (cbf_m < 2.5f ? p.warning : p.success);
+  const ImVec4 fric_col = fric > 0.82f ? p.danger : (fric > 0.65f ? p.warning : p.accent);
+  draw_bar(a.x + pad, "CBF 安全裕度", Fmt("%+.1f m", cbf_m), (cbf_m + 2.0f) / 14.0f, cbf_col);
+  draw_bar(a.x + pad + half_w + fs * 0.8f, "摩擦圆 μg", Fmt("%.0f%%", fric * 100.0f), fric, fric_col);
+
+  // Row 5: Exact Shield correction deltas & cumulative intervention rate
+  y += fs * 1.82f;
+  const std::string foot = Fmt("Δax %+.2f m/s²   ·   Δδ %+.1f°   ·   安全盾介入率 %.1f%%", dax, dsteer, intv_pct);
+  dl->AddText(reg, fs * 0.78f, ImVec2(a.x + pad, y), ImGui::GetColorU32(kHudDim), foot.c_str());
+}
+

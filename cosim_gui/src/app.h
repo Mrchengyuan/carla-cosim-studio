@@ -122,6 +122,7 @@ class App {
   void DrawProperties();
   void DrawViewport(float w, float h);
   void DrawHud(ImVec2 bottom_left);
+  void DrawVlaHud(ImVec2 top_right, float max_w);
   void DrawMinimap(ImVec2 top_left, float size);
   void DrawPanels(float fs);
   void BuildDefaultLayout(unsigned int dock_id, ImVec2 size, float fs);
@@ -341,6 +342,7 @@ class App {
   json run_info_ = json::object();
   json last_tel_ = json::object();
   json last_scene_;                  // what the control algorithm got last (kept after the run ends)
+  json last_vla_ = json::object();   // Slow-Fast VLA + Safety Shield live HUD payload
   std::string scene_hover_;          // object id under the mouse in the scene table
   bool scene_moving_only_ = false;   // scene tab: hide the parked cars of the map
   json draw_ = json::array();        // the algorithm's lines (self.draw), ego frame: the 轨迹 tab

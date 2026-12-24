@@ -1,0 +1,255 @@
+{
+  "gpu": "Tesla T4",
+  "precision": "nf4-qlora-fp16",
+  "base_model": "Qwen/Qwen3-VL-4B-Instruct",
+  "lora_r": 12,
+  "target_modules": [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj"
+  ],
+  "trainable_params": 24772608,
+  "total_params": 2440409600,
+  "train_samples": 1240,
+  "val_samples": 311,
+  "epochs": 1,
+  "batch_size": 2,
+  "grad_accum": 2,
+  "train_wall_s": 3274.1,
+  "base_eval": {
+    "n_eval": 24,
+    "json_valid_pct": 100.0,
+    "intent_acc_pct": 25.0,
+    "per_intent_acc_pct": {
+      "brake": 0.0,
+      "cruise": 100.0,
+      "follow": 50.0,
+      "lane_change_left": 0.0,
+      "lane_change_right": 0.0,
+      "stop": 0.0
+    },
+    "ade_m": 7.525,
+    "fde_m": 12.897,
+    "speed_mae_kmh": 5.95,
+    "mean_latency_ms": 22159.0
+  },
+  "lora_eval": {
+    "n_eval": 24,
+    "json_valid_pct": 100.0,
+    "intent_acc_pct": 79.2,
+    "per_intent_acc_pct": {
+      "brake": 100.0,
+      "cruise": 100.0,
+      "follow": 75.0,
+      "lane_change_left": 25.0,
+      "lane_change_right": 100.0,
+      "stop": 75.0
+    },
+    "ade_m": 0.561,
+    "fde_m": 1.403,
+    "speed_mae_kmh": 3.64,
+    "mean_latency_ms": 28898.2,
+    "samples": [
+      {
+        "image": "images/ep24_f0375.jpg",
+        "tag": "val_lead_brake_hardrain",
+        "gt_intent": "cruise",
+        "pred_intent": "cruise",
+        "gt_speed": 29.0,
+        "pred_speed": 29.0,
+        "reasoning": "前方道路呈缓右弯且视野开阔，沿车道中心线稳健巡航 29km/h（偏差 -0.12m）。",
+        "latency_ms": 29028.6
+      },
+      {
+        "image": "images/ep24_f0393.jpg",
+        "tag": "val_lead_brake_hardrain",
+        "gt_intent": "cruise",
+        "pred_intent": "cruise",
+        "gt_speed": 29.0,
+        "pred_speed": 29.0,
+        "reasoning": "前方道路呈缓右弯且视野开阔，沿车道中心线稳健巡航 29km/h（偏差 -0.09m）。",
+        "latency_ms": 28844.9
+      },
+      {
+        "image": "images/ep27_f0171.jpg",
+        "tag": "val_town05_rain",
+        "gt_intent": "cruise",
+        "pred_intent": "cruise",
+        "gt_speed": 39.9,
+        "pred_speed": 39.9,
+        "reasoning": "前方车道视野开阔无近距障碍，当前偏移 +0.00m，居中稳健巡航 40km/h。",
+        "latency_ms": 27267.3
+      },
+      {
+        "image": "images/ep24_f0096.jpg",
+        "tag": "val_lead_brake_hardrain",
+        "gt_intent": "cruise",
+        "pred_intent": "cruise",
+        "gt_speed": 29.8,
+        "pred_speed": 30.2,
+        "reasoning": "前方道路呈缓右弯且视野开阔，沿车道中心线稳健巡航 30km/h（偏差 -0.12m）。",
+        "latency_ms": 29525.4
+      },
+      {
+        "image": "images/ep23_f0231.jpg",
+        "tag": "val_closure_wetsunset",
+        "gt_intent": "follow",
+        "pred_intent": "follow",
+        "gt_speed": 40.0,
+        "pred_speed": 40.0,
+        "reasoning": "前方 5m 有较慢施工锥桶，保持安全车距减速跟车至 40km/h。",
+        "latency_ms": 28007.8
+      },
+      {
+        "image": "images/ep23_f0243.jpg",
+        "tag": "val_closure_wetsunset",
+        "gt_intent": "follow",
+        "pred_intent": "follow",
+        "gt_speed": 40.0,
+        "pred_speed": 40.0,
+        "reasoning": "前方 4m 有较慢施工锥桶，保持安全车距减速跟车至 40km/h。",
+        "latency_ms": 28240.9
+      }
+    ]
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.1972,
+      "val_loss": 0.1618,
+      "wall_s": 2576.6
+    }
+  ],
+  "step_curve": [
+    {
+      "step": 15,
+      "epoch": 0.05,
+      "loss": 0.885,
+      "lr": 0.00015
+    },
+    {
+      "step": 30,
+      "epoch": 0.1,
+      "loss": 0.3836,
+      "lr": 0.0002498101895541645
+    },
+    {
+      "step": 45,
+      "epoch": 0.15,
+      "loss": 0.1951,
+      "lr": 0.00024697454782842944
+    },
+    {
+      "step": 60,
+      "epoch": 0.19,
+      "loss": 0.2086,
+      "lr": 0.0002408117584018502
+    },
+    {
+      "step": 75,
+      "epoch": 0.24,
+      "loss": 0.1641,
+      "lr": 0.0002314899261047909
+    },
+    {
+      "step": 90,
+      "epoch": 0.29,
+      "loss": 0.1792,
+      "lr": 0.00021926332622211205
+    },
+    {
+      "step": 105,
+      "epoch": 0.34,
+      "loss": 0.1544,
+      "lr": 0.00020446546852624604
+    },
+    {
+      "step": 120,
+      "epoch": 0.39,
+      "loss": 0.1785,
+      "lr": 0.0001875
+    },
+    {
+      "step": 135,
+      "epoch": 0.44,
+      "loss": 0.1503,
+      "lr": 0.00016882969439909433
+    },
+    {
+      "step": 150,
+      "epoch": 0.48,
+      "loss": 0.1346,
+      "lr": 0.0001489638289904673
+    },
+    {
+      "step": 165,
+      "epoch": 0.53,
+      "loss": 0.1423,
+      "lr": 0.00012844429279602028
+    },
+    {
+      "step": 180,
+      "epoch": 0.58,
+      "loss": 0.1346,
+      "lr": 0.00010783080527269898
+    },
+    {
+      "step": 195,
+      "epoch": 0.63,
+      "loss": 0.1395,
+      "lr": 8.768564862478821e-05
+    },
+    {
+      "step": 210,
+      "epoch": 0.68,
+      "loss": 0.1368,
+      "lr": 6.855833021113886e-05
+    },
+    {
+      "step": 225,
+      "epoch": 0.73,
+      "loss": 0.1372,
+      "lr": 5.0970593416877514e-05
+    },
+    {
+      "step": 240,
+      "epoch": 0.77,
+      "loss": 0.128,
+      "lr": 3.5402185853943615e-05
+    },
+    {
+      "step": 255,
+      "epoch": 0.82,
+      "loss": 0.1264,
+      "lr": 2.227777309684437e-05
+    },
+    {
+      "step": 270,
+      "epoch": 0.87,
+      "loss": 0.1318,
+      "lr": 1.1955354912802821e-05
+    },
+    {
+      "step": 285,
+      "epoch": 0.92,
+      "loss": 0.1313,
+      "lr": 4.716499961343698e-06
+    },
+    {
+      "step": 300,
+      "epoch": 0.97,
+      "loss": 0.1336,
+      "lr": 7.586653352563145e-07
+    },
+    {
+      "step": 310,
+      "epoch": 1.0,
+      "loss": 0.1519,
+      "lr": 0.0
+    }
+  ]
+}

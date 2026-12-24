@@ -852,6 +852,7 @@ void App::StartRun(const json& over, std::function<void(bool, const json&, const
     trail_y_.clear();
     last_tel_ = json::object();
     last_scene_ = json();
+    last_vla_ = json::object();
     draw_ = json::array();
     scene_hover_.clear();
     // Step 0's collect_stats arrives before this reply: keep this run's, drop the last run's.
@@ -1205,6 +1206,10 @@ void App::OnEvent(const json& ev) {
     if (last_tel_.contains("scene")) {  // big: keep it out of the per-frame readouts
       if (last_tel_["scene"].is_object()) last_scene_ = std::move(last_tel_["scene"]);
       last_tel_.erase("scene");
+    }
+    if (last_tel_.contains("vla")) {
+      if (last_tel_["vla"].is_object()) last_vla_ = std::move(last_tel_["vla"]);
+      last_tel_.erase("vla");
     }
     // Defence in depth: a number the backend could not send (NaN) arrives as
     // null; the readers below expect numbers.

@@ -344,6 +344,7 @@ class CoSimSession:
         self.last_action = [float(a) for a in action]
         draw_warn = self._take_draw()
         self.last_debug = getattr(self.driver, "debug", None)
+        self.last_vla = getattr(self.driver, "vla_hud", None)
         bad = getattr(self.driver, "debug_bad", set()) - getattr(self, "_debug_told", set())
         if bad:
             self._debug_told = getattr(self, "_debug_told", set()) | bad
@@ -400,6 +401,7 @@ class CoSimSession:
                 **({"draw_n": draw_n} if draw_n else {}),
                 **({"draw": draw_tel} if draw_tel is not None else {}),
                 **({"debug": self.last_debug} if self.last_debug else {}),
+                **({"vla": self.last_vla} if emit_gui and isinstance(self.last_vla, dict) else {}),
                 "warnings": warnings + draw_warn,
                 "world_frame": world_frame,
                 "dynamics": "CarSim",

@@ -384,6 +384,7 @@ void App::DrawPanelDrive() {
               {"KMPPI", "controllers/kmppi/controller.py", "Controller", "基于动力学前向滚动采样的 KMPPI 控制器"},
               {"世界模型", "controllers/kmppi_learned/controller.py", "Controller", "带在线残差学习的 KMPPI 控制器"},
               {"多拓扑 NMPC", "controllers/topo_nmpc/controller.py", "Controller", "多同伦拓扑候选路径 + 非线性 MPC 避障"},
+              {"VLA + 安全盾", "controllers/vla_shield/controller.py", "Controller", "异步双频视觉-语言-动作（VLA/VLM）+ CBF/摩擦圆物理安全盾"},
           };
           std::error_code ec;
           std::set<std::string> seen;

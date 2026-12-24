@@ -472,6 +472,10 @@ def load_controller(d, ex, n_imports=None, scene=None, output=None):
             if dbg is not None:
                 control.debug, bad = debug_values(dbg)
                 control.debug_bad.update(bad)
+            # Optional structured VLA + Safety Shield HUD state for the GUI viewport overlay.
+            vla = getattr(holder, "vla_hud", None)
+            if isinstance(vla, dict):
+                control.vla_hud = dict(vla)
         except KeyError as e:
             k = e.args[0] if len(e.args) == 1 and isinstance(e.args[0], str) else None
             no_export = "导出变量里没有 %r（导出变量在“CarSim 动力学”页设置，现有：%s）" % (
@@ -516,6 +520,7 @@ def load_controller(d, ex, n_imports=None, scene=None, output=None):
 
     control.path, control.running, control.ms, control.draw = path, None, None, None
     control.debug, control.debug_bad = None, set()
+    control.vla_hud = None
     control.disturb = dist
     control.finish = fin if callable(fin) else None
     return control

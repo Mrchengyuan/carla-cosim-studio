@@ -65,8 +65,8 @@ void LoadFonts(float scale, const std::string& override_path) {
   if (ranges.empty()) {
     ImFontGlyphRangesBuilder b;
     b.AddRanges(io.Fonts->GetGlyphRangesChineseFull());
-    static const ImWchar kExtra[] = {0x2000, 0x206F, 0x2190, 0x21FF, 0x2200, 0x22FF, 0x2460, 0x24FF,
-                                     0x25A0, 0x25FF, 0x2600, 0x26FF, 0};
+    static const ImWchar kExtra[] = {0x0391, 0x03C9, 0x2000, 0x206F, 0x2190, 0x21FF, 0x2200, 0x22FF,
+                                     0x2460, 0x24FF, 0x25A0, 0x25FF, 0x2600, 0x26FF, 0};
     b.AddRanges(kExtra);
     b.BuildRanges(&ranges);
   }

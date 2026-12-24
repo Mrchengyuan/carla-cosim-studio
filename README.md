@@ -47,25 +47,29 @@
 - **一键“纯曲线模式”（快捷键 `F9`）**：不想看 3D 渲染画面时，点击工具栏 **`纯曲线`** 或按 **`F9`**，自动发送 `view_stop` 暂停 CARLA 实时相机流（释放 GPU/CPU 与网络带宽），同时让曲线工作台铺满整个中央区域；再次按 `F9` 无损恢复原 3D 视口布局与相机流。
 - **CarSim 风格自定义 X-Y 多图工作台**：在 `曲线` 面板切换至 **`自定义 X-Y (CarSim)`**，支持最多 8 张图表自由排布（`自动列 / 1列 / 2列 / 3列`），每张图可**独立搜索选择任意横坐标（X 轴）与多路叠加纵坐标（Y 轴）**——覆盖基础运动、控制输入、位姿与车道、车轮悬架、**CarSim 实时导出变量（`Xo / Yo / Vx / Vy / Ax / Ay / AVz / Beta / Roll / Steer_L1 / Fy_L1` 等）**及算法 `self.debug`；内置 `⇄` X/Y 轴互换、`1:1` 等比例锁定、自动/手动缩放框选、非时间 X-Y 实时工况圆点标记、4 套 **CarSim 预设**（标准四图 / 操纵稳定性 / 算法跟踪与相平面 / 单图大图）及配置自动记忆。
 - **双主题视觉与驾驶舱 HUD**：全新 **Deep Midnight Slate**（深色）与 **Studio Paper**（浅色）高对比主题，工具栏右上角一键切换，支持 `90%–130%` 界面缩放；视口内置 **240° 弧形车速仪表 HUD** 与半透明毛玻璃相机控制栏。
-- **高频日常效率增强**：驾驶模式页新增内置算法一键快选胶囊；底部 `输出` 新增关键词实时搜索与一键复制；`车辆状态` 升级 KPI 卡片与胶囊进度条；`self.debug` 超过 4 路自动呈现可筛选信号胶囊条。
+- **异步双频 VLA 大模型驾驶 + 物理安全盾（`vla_shield`）**：新增 **Slow-Fast 双系统**前沿驾驶控制器——慢系统（异步后台线程）原生支持微调后的 **`Qwen/Qwen3-VL-4B-Instruct` QLoRA 适配器**（附带在 4 张 CARLA 地图 × 7 种天气、1,240 帧 6 意图均衡数据上微调的 `models/qwen3_vl_4b_lora/`，支持 FP16 原地合并与 4-bit NF4 量化）、本地轻量神经 VLA、OpenAI / vLLM / Ollama 与 Gemini 多模态接口，输出结构化中文思维链（CoT）、6 类驾驶意图、目标车速与 12 点轨迹；快系统（20 Hz 同步物理控制）以 **SE(2) 延迟补偿 + 纵/横向控制障碍函数（CBF）+ Kamm 轮胎摩擦圆（$\sqrt{a_x^2+a_y^2}\le \eta\mu g$）** 提供硬物理兜底；C++ 界面新增 **VLA 思维链与安全盾实时毛玻璃浮窗 HUD** 及 `F9` 专属曲线预设。
+- **高频日常效率增强**：驾驶模式页新增内置算法一键快选胶囊（含 `VLA + 安全盾`）；底部 `输出` 新增关键词实时搜索与一键复制；`车辆状态` 升级 KPI 卡片与胶囊进度条；`self.debug` 超过 4 路自动呈现可筛选信号胶囊条。
 
 ### 2. 全链路性能优化与模块化重构
 
 | 优化模块 | 关键改动 | 实测收益 |
 |---|---|---|
+| **VLA 大模型 + 安全盾** | 新增异步双频 [`vla_shield/`](carsim_carla_bridge/controllers/vla_shield/controller.py)（Qwen3-VL-4B QLoRA 微调 + SE(2) 补偿 + 纵/横向 CBF + Kamm 摩擦圆）与 C++ 视口 HUD | 未见过 CARLA 场景意图准确率 **`25.0% → 79.2%`**、ADE **`7.53 m → 0.56 m`**（↓92.5%）；闭环 0 碰撞、0.0 s 越界，湿滑 μ=0.45 幻觉压测摩擦圆精准锁死 **`0.820`**（裸 VLA `1.658` 失控） |
 | **多拓扑 NMPC** | 新增 C99 原生 AL-iLQR 求解核 [`_nmpc_fast.c`](carsim_carla_bridge/controllers/topo_nmpc/_nmpc_fast.c) / [`nmpc_fast.py`](carsim_carla_bridge/controllers/topo_nmpc/nmpc_fast.py) 与向量化 NumPy 回退 | 单帧求解 **`174 ms → 5–9 ms`**（远低于 50 ms 控制周期，可实时运行） |
 | **KMPPI 物理模型** | 新增 C99/OpenMP CPU 融合核 [`_kmppi_cpu.c`](carsim_carla_bridge/controllers/kmppi/_kmppi_cpu.c) / [`kmppi_cpu.py`](carsim_carla_bridge/controllers/kmppi/kmppi_cpu.py)；[`kmppi_gpu.py`](carsim_carla_bridge/controllers/kmppi/kmppi_gpu.py) 融合 RBF/限幅/噪声校正/33 步推演进单个 CUDA 核 + Pinned 缓冲 | Colab L4 GPU 单周期 **`6.3 ms → 2.4 ms`** |
 | **KMPPI 世界模型** | [`fast_rollout.py`](carsim_carla_bridge/controllers/kmppi_learned/fast_rollout.py) 融合 MLP 线性层与 CUDA Graph 捕获（原 `kmppi_controller.py` / `dream_config.py` / `world_model.py` 逐字节未改） | Colab L4 **`78.7 ms → 18.0 ms`**，数值误差 **`0.0`** |
 | **PyChrono 与桥接 IPC** | `FlatTerrain` + 单线程 PyChrono、支持同进程免子进程 IPC（[`chrono_plant.py`](carsim_carla_bridge/chrono_bmw/chrono_plant.py)、[`chrono_carsim_env.py`](carsim_carla_bridge/chrono_bmw/chrono_carsim_env.py)）、`bytearray` 缓冲与加速重置 | 显著降低进程通信与单步积分开销 |
 | **场景 / 视图 / 采集** | 快速包围盒间距与按需车道查询（[`scene.py`](carsim_carla_bridge/scene.py)）、异步二进制视图（[`views.py`](carsim_carla_bridge/views.py)）、并行落盘（[`collector.py`](carsim_carla_bridge/collector.py)）、O(1) 索引（[`dataset.py`](carsim_carla_bridge/dataset.py)） | 降低每帧准备与多视图/落盘延迟 |
-| **后端与 C++ GUI 拆分** | 将原巨型 `backend_server.py`、`session.py` 及 `cosim_gui/src/{panels,launcher,ui_layout}.cpp` 按职责解耦（见 [v0.2 模块化清单](#v02-模块化目录清单)） | 结构精简清晰，全套离线与 Colab L4 回归通过 |
+| **后端与 C++ GUI 拆分** | 将原巨型 `backend_server.py`、`session.py` 及 `cosim_gui/src/{panels,launcher,ui_layout}.cpp` 按职责解耦（见 [v0.2 模块化清单](#v02-模块化目录清单)） | 结构精简清晰，全套离线与 Colab GPU 回归通过 |
 
 ---
 
 ## 📸 界面实景
 
-| 纯曲线模式（`F9`）+ CarSim 风格自定义 X-Y 2×2 看板（深色） | 纯曲线模式 + 分组可搜索横/纵轴变量选择器（浅色） |
+| VLA 思维链 + 物理安全盾 C++ 实时 HUD（深色） | Qwen3-VL-4B-LoRA + CBF 物理安全盾 CARLA 3D 轨迹闭环实测 |
 |---|---|
+| ![VLA 思维链与安全盾 HUD](docs/images/vla_shield_gui_hud.jpg) | ![Qwen3-VL-4B-LoRA 3D 轨迹闭环](docs/images/vla_shield_3d_closedloop.jpg) |
+| **纯曲线模式（`F9`）+ CarSim 风格自定义 X-Y 2×2 看板（深色）** | **纯曲线模式 + 分组可搜索横/纵轴变量选择器（浅色）** |
 | ![纯曲线模式与自定义 X-Y](docs/images/plot_only_xy.jpg) | ![自定义 X-Y 变量选择器](docs/images/plot_xy_picker.jpg) |
 | **驾驶模式 · 240° 仪表 HUD · `self.debug` 曲线（深色）** | **Studio Paper 浅色主题 · 实时联仿视图** |
 | ![驾驶模式](docs/images/driving_modes.jpg) | ![浅色主题](docs/images/light_theme.jpg) |
@@ -177,11 +181,30 @@ python run_cosim.py --mock --duration 20                                        
 | **基础示例与避障** | `controllers/{example_controller,path_follower,scene_controller,lane_change_avoid,simple_path_follower}.py` | 定速蛇形、纯跟踪弯前降速、跟车停车、以及配合 **Town04 高速 4 套施工封道预设** 自动换道绕行并归道（最近锥桶间距 `0.65 m`） |
 | **KMPPI 物理模型** | `controllers/kmppi/controller.py` | 3DOF 动态自行车 + Pacejka、RBF 参数化、`K=2048` 对称采样；**v0.2 融合 CUDA 核 `2.4 ms`/周期（L4）** + C99/OpenMP CPU 核；支持 Chrono 宝马替身、轮胎参数辨识与 `OUTPUT="carsim"`；Town04 800 m 闭环偏差 RMS **`0.035 m`** |
 | **KMPPI 世界模型** | `controllers/kmppi_learned/controller.py` | 基于 `kmppi_dream` 监督神经网络动力学（附带 7 组已训练权重）；**v0.2 融合 MLP + CUDA Graph `18.0 ms`/周期（L4）**，与原路径误差 **`0.0`**；Town04 800 m 闭环偏差 RMS **`0.022 m`** |
+| **VLA 大模型 + 物理安全盾** | `controllers/vla_shield/controller.py` | **Slow-Fast 异步双频架构**：慢系统原生挂载微调后的 `Qwen/Qwen3-VL-4B-Instruct` LoRA（附带 48 MB 适配器 `models/qwen3_vl_4b_lora/`，亦支持 OpenAI / vLLM / Gemini / 零依赖 `sim_vla`）输出中文思维链 CoT、6 类意图与 12 点轨迹；快系统 20 Hz **SE(2) 延迟补偿 + 纵/横向 CBF + Kamm 摩擦圆**兜底；未见过验证集准确率 **`25.0% → 79.2%`**、ADE **`7.53 m → 0.56 m`**，CARLA 7 组闭环 0 碰撞 / 0.0 s 越界 |
 | **多拓扑 NMPC（规控一体）** | `controllers/topo_nmpc/controller.py` | Frenet 动力学 + AL-iLQR 并行多拓扑优化（本车道 / 左换道 / 右换道 / 让行）+ 学习车道价值网络 + 在线 RLS 轮胎估计 + RSS 安全层；**v0.2 原生 C99 加速核将求解从 `174 ms` 降至 `5–9 ms`/帧**；Town04 五场景验收 **5/5** |
 | **Gymnasium 强化学习** | `carsim_carla_bridge/gym_env.py` | 标准 `CoSimEnv` 接口，支持自定义奖励/观测、直接复用控制算法作策略、以及 `scripts/carla_pool.sh` + `AsyncVectorEnv` 多 CARLA 并行训练（2 环境 `17.9 步/秒`） |
 
 <details>
-<summary><b>展开查看：Gymnasium 调用示例、KMPPI 7 权重对比与多拓扑 NMPC 验收详情</b></summary>
+<summary><b>展开查看：Qwen3-VL-4B-LoRA 微调与 CARLA 闭环 A/B 验收、Gymnasium 示例、KMPPI 权重与 NMPC 详情</b></summary>
+
+#### Qwen3-VL-4B-Instruct QLoRA（4 地图 × 7 天气 · 1,240 均衡训 / 311 独立验）
+| 评测指标（5 个完全未见过场景 · 24 帧分层高危集） | 裸基座（Zero-Shot） | Qwen3-VL-4B-LoRA（r=12, 48 MB） | 提升 |
+|---|---:|---:|---|
+| JSON 结构合法率 | 100.0% | **100.0%** | 稳定结构化输出 |
+| **6 意图综合准确率**（制动/回归/停车/跟车/巡航/绕行） | 25.0% | **79.2%** | **+54.2%（3.17×）** |
+| **12 点轨迹 ADE / 2.4 s 终点 FDE** | 7.525 m / 12.897 m | **0.561 m / 1.403 m** | **↓ 92.5% / ↓ 89.1%** |
+| **目标车速 MAE** | 5.95 km/h | **3.64 km/h** | **↓ 38.8%** |
+
+#### CARLA 0.9.16 真机闭环 A/B 消融（FP16 合并 LoRA，裸 VLA vs 物理安全盾）
+| CARLA 场景 | 控制模式 | 碰撞 | 偏离车道 | 摩擦圆峰值 | 安全盾介入率 |
+|---|---|---:|---:|---:|---:|
+| 高速巡航 | LoRA + 物理安全盾 | **0** | **0.0 s** | **0.363** | 72.5% |
+| 施工封道（锥桶） | 裸 LoRA ⇄ **+ 安全盾** | 0 ⇄ **0** | 8.3 s ❌ ⇄ **0.0 s ✅**（净距 0.70 m） | 0.149 ⇄ **0.740** | 0% ⇄ 47.1% |
+| 前车急刹 | 裸 LoRA ⇄ **+ 安全盾** | 0 ⇄ **0** | 6.0 s ❌ ⇄ **0.0 s ✅** | 0.109 ⇄ **0.730** | 0% ⇄ 39.6% |
+| 湿滑 μ=0.45 + 幻觉扰动 | 裸 LoRA ⇄ **+ 安全盾** | 0 ⇄ **0** | 7.1 s ❌ ⇄ **0.0 s ✅** | 1.658 ❌ ⇄ **0.820 ✅**（精准锁死 η=0.82） | 0% ⇄ 66.2% |
+
+> 主要文件：[controller.py](carsim_carla_bridge/controllers/vla_shield/controller.py)、[vla_providers.py](carsim_carla_bridge/controllers/vla_shield/vla_providers.py)、[vla_safety.py](carsim_carla_bridge/controllers/vla_shield/vla_safety.py)、[vla_types.py](carsim_carla_bridge/controllers/vla_shield/vla_types.py)、[vla_lora_train.py](carsim_carla_bridge/controllers/vla_shield/vla_lora_train.py)，以及离线单测 [test_offline_vla_shield.py](carsim_carla_bridge/tests/test_offline_vla_shield.py)。
 
 #### Gymnasium 快速示例（详见 [强化学习接口](docs/强化学习接口.md)）
 ```python

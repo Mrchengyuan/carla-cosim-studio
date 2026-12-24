@@ -207,6 +207,31 @@ void App::DrawPlots() {
         plot_cols_ = 1;
         SavePrefs();
       }
+      if (ImGui::MenuItem("VLA + 安全盾分析（车速目标 / 介入与 CBF 裕度 / 控制修正 / G-G 摩擦圆）")) {
+        auto has_dbg = [&](const std::string& k) {
+          return std::any_of(h_dbg_.begin(), h_dbg_.end(), [&](const auto& kv) { return kv.first == k; });
+        };
+        std::vector<std::string> y1 = {"speed"};
+        if (has_dbg("VLA_目标车速")) y1.push_back("dbg:VLA_目标车速");
+        std::vector<std::string> y2;
+        if (has_dbg("CBF_安全裕度(m)")) y2.push_back("dbg:CBF_安全裕度(m)");
+        if (has_dbg("安全盾介入")) y2.push_back("dbg:安全盾介入");
+        if (y2.empty()) y2.push_back("lane_off");
+        std::vector<std::string> y3;
+        if (has_dbg("转向修正量(°)")) y3.push_back("dbg:转向修正量(°)");
+        if (has_dbg("纵向修正量(m/s²)")) y3.push_back("dbg:纵向修正量(m/s²)");
+        if (y3.empty()) y3.push_back("u3");
+        const bool has_gg = has_exp("Ax") && has_exp("Ay");
+        custom_plots_ = {
+            {"t", y1, false, true, false},
+            {"t", y2, false, true, false},
+            {"t", y3, false, true, false},
+            has_gg ? CustomPlotCfg{"exp:Ax", {"exp:Ay"}, true, true, false}
+                   : CustomPlotCfg{"t", {has_dbg("摩擦圆利用率") ? "dbg:摩擦圆利用率" : "ctrl_ms"}, false, true, true},
+        };
+        plot_cols_ = 2;
+        SavePrefs();
+      }
       ImGui::EndPopup();
     }
     ImGui::SameLine(0, fs * 0.65f);
